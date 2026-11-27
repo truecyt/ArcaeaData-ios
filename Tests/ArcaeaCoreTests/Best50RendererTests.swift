@@ -24,6 +24,15 @@ final class Best50RendererTests: XCTestCase {
         XCTAssertEqual(try rgb(poster, 1600, 240), 0x202943)
         XCTAssertEqual(try rgb(poster, 75, 400), 0x202943)
         XCTAssertEqual(try rgb(poster, 2132, 1730), 0x171E33)
+        // Kotlin Random(50) puts a star at (1029.05, 60.82), well clear of all labels.
+        let starRed = try rgb(poster, 1029, 61) >> 16
+        let backgroundRed = try rgb(poster, 1034, 61) >> 16
+        XCTAssertGreaterThan(starRed, backgroundRed + 40)
+        // A second vertical flip while drawing text puts the heading below its y=160 baseline.
+        let headerSamples = try stride(from: 103, to: 154, by: 10).flatMap { y in
+            try stride(from: 55, to: 300, by: 10).map { x in try rgb(poster, x, y) }
+        }
+        XCTAssertGreaterThan(headerSamples.filter { $0 == Ink.text }.count, 15)
     }
 
     func testPopulatedBest50OfflineUsesPlaceholderAndFormatsScore() async throws {
@@ -42,8 +51,13 @@ final class Best50RendererTests: XCTestCase {
         ))
         for (x, y) in [(8, 20), (25, 67), (51, 51), (59, 60), (74, 51)] {
             let expected = try rgb(placeholder, x, y)
-            XCTAssertEqual(try rgb(poster, 60 + x, 346 + y), expected, "first chart")
-            XCTAssertEqual(try rgb(poster, 1580 + x, 200 + y), expected, "featured chart")
+            // Gradient dithering may change a channel by one at a different canvas origin.
+            for (left, top) in [(60, 346), (1580, 200)] {
+                let actual = try rgb(poster, left + x, top + y)
+                for shift in [0, 8, 16] {
+                    XCTAssertLessThanOrEqual(abs(Int((actual >> shift) & 255) - Int((expected >> shift) & 255)), 2)
+                }
+            }
         }
         XCTAssertEqual(try rgb(poster, 1800, 478), 0x727CB0) // Rank 10, top edge
         XCTAssertEqual(try rgb(poster, 200, 620), Ink.line)  // Rank 11, top edge
@@ -52,8 +66,8 @@ final class Best50RendererTests: XCTestCase {
     func testCachedArtworkIsCroppedAndDrawnUpright() async throws {
         let (directory, cache) = try makeFixture()
         let (best, covers) = try populatedBest()
-        // Lossless 8x4 WebP. The center is red over blue, with magenta side bands.
-        let bytes = try XCTUnwrap(Data(base64Encoded: "UklGRiwAAABXRUJQVlA4TB8AAAAvB8AAABcQ8y8gKPJ/tPkPj0BIQCT/ZP98juh/3CECAA=="))
+        // Lossless 80x40 WebP. The center is red over blue, with magenta side bands.
+        let bytes = try XCTUnwrap(Data(base64Encoded: "UklGRjYAAABXRUJQVlA4TCkAAAAvT8AJABcQ8y8gKPJ/tPkPj0BN20ZQSZZkaX7z3RbR/wmga+R4exgfAAA="))
         let coverURL = try XCTUnwrap(covers.url(for: 1))
         let cachedFile = await cache.diskFileURL(for: coverURL)
         try bytes.write(to: cachedFile)

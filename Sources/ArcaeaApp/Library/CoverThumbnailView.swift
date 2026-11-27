@@ -19,7 +19,7 @@ struct CoverThumbnailView: View {
             } else {
                 Canvas { context, size in
                     context.withCGContext {
-                        ArtworkPlaceholder.draw(in: $0, bounds: CGRect(origin: .zero, size: size), title: title, pack: pack)
+                        ArtworkPlaceholder.draw(in: $0, rect: CGRect(origin: .zero, size: size), title: title, pack: pack)
                     }
                 }
             }

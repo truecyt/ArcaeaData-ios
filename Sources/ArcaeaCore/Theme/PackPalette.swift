@@ -11,7 +11,7 @@ public enum PackPalette {
     public static func colors(for pack: String) -> (gradientHex: UInt32, accentHex: UInt32) {
         let hash = pack.utf16.reduce(Int32(0)) { 31 &* $0 &+ Int32($1) }
         let count = Int32(palettes.count)
-        let index = (hash % count + count) % count
+        let index = (hash & Int32.max) % count
         return palettes[Int(index)]
     }
 }
