@@ -119,7 +119,7 @@ private final class ProgressLog: @unchecked Sendable {
     var values: [PrecacheProgress] { queue.sync { recorded } }
 }
 
-private final class CoverServer: @unchecked Sendable {
+final class CoverServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "cover.precache.fixture")
     private let image: Data
     private var pending: [ObjectIdentifier: ControlledCoverProtocol] = [:]
@@ -172,7 +172,7 @@ private final class CoverServer: @unchecked Sendable {
     }
 }
 
-private final class ControlledCoverProtocol: URLProtocol {
+final class ControlledCoverProtocol: URLProtocol {
     private static let queue = DispatchQueue(label: "cover.precache.registry")
     private static var fixture: CoverServer?
     private var server: CoverServer?

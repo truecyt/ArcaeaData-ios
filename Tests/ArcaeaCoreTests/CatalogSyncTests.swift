@@ -86,6 +86,50 @@ final class CatalogSyncTests: XCTestCase {
         XCTAssertNotNil(store.lastCatalogCheck)
     }
 
+    @MainActor
+    func testStoreDrainsOldBulkJobBeforeStartingNewCatalogCovers() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ControlledCoverProtocol.self]
+        let session = URLSession(configuration: config)
+        let image = try XCTUnwrap(Data(base64Encoded: "UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAcQ0f/+ByKi/wEA"))
+        let server = CoverServer(image: image)
+        ControlledCoverProtocol.register(server)
+        defer {
+            server.releaseAll()
+            session.invalidateAndCancel()
+            ControlledCoverProtocol.register(nil)
+        }
+        let cache = CoverImageCache(cacheDirectory: root.appendingPathComponent("covers"), session: session)
+        let store = AppStore(catalogRepository: repository, scoresDatabaseURL: root.appendingPathComponent("scores.db"),
+                             coverCache: cache, catalogSync: sync)
+        await store.load()
+        await store.catalogCheckTask?.value
+        store.startCoverPrecache()
+        await waitForStore { server.started.count == 4 }
+        try package.serve()
+        await store.checkCatalogUpdate()
+        await waitForStore { !store.isPrecaching }
+        XCTAssertTrue(store.snapshot.synced)
+        XCTAssertEqual(server.started.count, 4)
+        XCTAssertEqual(server.stopped.count, 4)
+        XCTAssertNil(store.precacheProgress)
+
+        store.startCoverPrecache()
+        await waitForStore { server.started.count == 5 }
+        XCTAssertEqual(server.started.last, "https://covers.truecyt.top/test-covers/first.webp")
+        server.releaseAll()
+        await waitForStore { !store.isPrecaching }
+        XCTAssertEqual(store.precacheProgress?.downloaded, 1)
+        XCTAssertLessThanOrEqual(server.peak, 4)
+    }
+
+    @MainActor
+    private func waitForStore(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() && Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(condition(), file: file, line: line)
+    }
+
     func testRepairingCurrentGenerationPreservesPreviousGenerationBlobs() async throws {
         let firstCover = package.blob("coverIndex", in: root)
         let firstData = try XCTUnwrap(package.files["coverIndex"])
