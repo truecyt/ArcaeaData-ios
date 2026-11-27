@@ -337,8 +337,8 @@ jobs:
             codesign --verify --strict "$framework"
             verify_adhoc "$framework"
           done < <(find "$app_path" -depth \( \( -type d -name '*.framework' \) -o \( -type f -name '*.dylib' \) \) -print0)
-          codesign -d --entitlements - "$app_path" > "$work_dir/signed-app.entitlements"
-          codesign -d --entitlements - "$appex_path" > "$work_dir/signed-extension.entitlements"
+          codesign -d --entitlements - --xml "$app_path" > "$work_dir/signed-app.entitlements"
+          codesign -d --entitlements - --xml "$appex_path" > "$work_dir/signed-extension.entitlements"
           WORK_DIR="$work_dir" python3 - <<'PY'
           import os
           import plistlib
