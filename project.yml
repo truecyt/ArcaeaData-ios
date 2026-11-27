@@ -1,0 +1,97 @@
+name: ArcaeaData
+
+options:
+  deploymentTarget:
+    iOS: "16.4"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: YES
+
+targets:
+  ArcaeaCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/ArcaeaCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea.core
+        APPLICATION_EXTENSION_API_ONLY: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+
+  ArcaeaData:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/ArcaeaApp
+        excludes:
+          - Info.plist
+      - path: Resources/Catalog
+        buildPhase: resources
+        type: folder
+      - path: Resources/GradeIcons
+        buildPhase: resources
+        type: folder
+      - path: Resources/OCR
+        buildPhase: resources
+        type: folder
+    dependencies:
+      - target: ArcaeaCore
+        embed: true
+    info:
+      path: Sources/ArcaeaApp/Info.plist
+      properties:
+        CFBundleDisplayName: "Arcaea 谱面档案"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
+        LSRequiresIPhoneOS: true
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        NSPhotoLibraryAddUsageDescription: "用于保存 Best 50 海报和导出结算原图到相册。"
+        NSCameraUsageDescription: "用于拍摄结算图或扫描网页配对二维码。"
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea
+        GENERATE_INFOPLIST_FILE: NO
+
+  ArcaeaDataTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/ArcaeaCoreTests
+    dependencies:
+      - target: ArcaeaData
+      - target: ArcaeaCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/ArcaeaData.app/ArcaeaData"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  ArcaeaData:
+    build:
+      targets:
+        ArcaeaData: all
+        ArcaeaDataTests: [test]
+    test:
+      targets:
+        - ArcaeaDataTests
