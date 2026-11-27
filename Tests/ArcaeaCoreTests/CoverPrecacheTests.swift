@@ -28,11 +28,19 @@ final class CoverPrecacheTests: XCTestCase {
         XCTAssertEqual(progress.values.map(\.done), Array(0...8))
         XCTAssertEqual(progress.values.map(\.downloaded), progress.values.map(\.downloaded).sorted())
 
+        for bulkOnly in [urls[0], urls[2]] {
+            let file = await cache.diskFileURL(for: bulkOnly)
+            try FileManager.default.removeItem(at: file)
+            let afterRemoval = await cache.cachedCGImage(for: bulkOnly)
+            XCTAssertNil(afterRemoval, "Bulk-only artwork should leave no memory entry after eviction")
+        }
         let evicted = urls[3]
-        let memoryImage = await cache.cachedCGImage(for: evicted)
+        let memoryImage = await cache.loadCGImage(for: evicted)
         XCTAssertNotNil(memoryImage)
         let file = await cache.diskFileURL(for: evicted)
         try FileManager.default.removeItem(at: file)
+        let viewedImage = await cache.cachedCGImage(for: evicted)
+        XCTAssertEqual(viewedImage?.width, 2)
         let repair = await cache.precache(urls: [evicted]) { _ in }
         XCTAssertEqual(repair.downloaded, 1)
         XCTAssertEqual(try Data(contentsOf: file), image)
@@ -58,6 +66,9 @@ final class CoverPrecacheTests: XCTestCase {
         let thumb = await thumbnail.value
         XCTAssertEqual(thumb?.width, 2)
         XCTAssertEqual(server.started.filter { $0 == urls[0] }.count, 1)
+        try FileManager.default.removeItem(at: await cache.diskFileURL(for: urls[0]))
+        let retainedThumbnail = await cache.cachedCGImage(for: urls[0])
+        XCTAssertEqual(retainedThumbnail?.width, 2)
     }
 
     func testActiveDirectoryRestrictsRequestsAndResponses() async throws {
