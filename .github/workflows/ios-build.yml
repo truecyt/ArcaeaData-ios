@@ -114,14 +114,70 @@ jobs:
             exit 1
           fi
           test -z "$(find "$app_path" -name 'embedded.mobileprovision')"
-          codesign -d --entitlements :- "$app_path" > "$simulator_dir/host.entitlements"
-          SIMULATOR_DIR="$simulator_dir" python3 - <<'PY'
+          APP_PATH="$app_path" python3 - <<'PY'
           import os
           import plistlib
+          import struct
           from pathlib import Path
 
-          path = Path(os.environ["SIMULATOR_DIR"]) / "host.entitlements"
-          entitlements = plistlib.loads(path.read_bytes())
+          def linked_entitlements(data):
+              assert 32 <= len(data) <= 512 * 1024 * 1024, "Invalid Mach-O file size"
+              magic, cpu, subtype, filetype, count, commands_size, flags, reserved = struct.unpack_from("<8I", data)
+              assert (magic, cpu, filetype) == (0xFEEDFACF, 0x0100000C, 2), "Expected thin ARM64 Mach-O executable"
+              assert 0 < count <= 65536 and count * 8 <= commands_size <= 16 * 1024 * 1024, "Invalid load-command limits"
+              commands_end = 32 + commands_size
+              assert commands_end <= len(data), "Load commands exceed file"
+              cursor = 32
+              section_data = None
+              platform = None
+              for _ in range(count):
+                  assert cursor + 8 <= commands_end, "Truncated load command"
+                  command, size = struct.unpack_from("<2I", data, cursor)
+                  assert size >= 8 and size % 8 == 0 and cursor + size <= commands_end, "Invalid load-command bounds"
+                  if command == 0x19:
+                      assert size >= 72, "Truncated segment command"
+                      (
+                          segment, vm_address, vm_size, file_offset, file_size,
+                          max_protection, protection, sections, segment_flags,
+                      ) = struct.unpack_from("<16s4Q4I", data, cursor + 8)
+                      assert size == 72 + sections * 80, "Invalid section-table bounds"
+                      assert file_offset + file_size <= len(data), "Segment exceeds file"
+                      assert vm_address + vm_size <= 1 << 64, "Segment VM range overflows"
+                      for index in range(sections):
+                          section = cursor + 72 + index * 80
+                          (
+                              name, owner, address, length, offset, alignment,
+                              relocations, relocation_count, section_flags, first, second, third,
+                          ) = struct.unpack_from("<16s16sQQ8I", data, section)
+                          assert owner == segment, "Section segment mismatch"
+                          assert vm_address <= address <= address + length <= vm_address + vm_size, "Section exceeds segment VM range"
+                          assert relocation_count == 0 or relocations + relocation_count * 8 <= len(data), "Section relocations exceed file"
+                          section_type = section_flags & 0xFF
+                          if section_type not in (0x1, 0xC, 0x12):
+                              assert file_offset <= offset <= offset + length <= file_offset + file_size, "Section exceeds segment file range"
+                          if segment.rstrip(b"\0") == b"__TEXT" and name.rstrip(b"\0") == b"__entitlements":
+                              assert section_data is None, "Duplicate linked entitlement section"
+                              assert section_type == 0 and 0 < length <= 1024 * 1024, "Invalid entitlement section"
+                              assert commands_end <= offset and offset + length <= len(data), "Invalid entitlement payload bounds"
+                              section_data = data[offset:offset + length]
+                  elif command == 0x32:
+                      assert size >= 24, "Truncated build-version command"
+                      build_platform, minimum_os, sdk, tools = struct.unpack_from("<4I", data, cursor + 8)
+                      assert size == 24 + tools * 8 and platform is None, "Invalid build-version command"
+                      platform = build_platform
+                  cursor += size
+              assert cursor == commands_end, "Load-command count/size mismatch"
+              assert platform == 7, "Expected iOS Simulator build platform"
+              assert section_data is not None, "Missing linked entitlement section"
+              if section_data.startswith(b"<?xml"):
+                  section_data = section_data.rstrip(b"\0")
+              entitlements = plistlib.loads(section_data)
+              assert isinstance(entitlements, dict), "Entitlements must be a dictionary"
+              return entitlements
+
+          path = Path(os.environ["APP_PATH"]) / "ArcaeaData"
+          assert 32 <= path.stat().st_size <= 512 * 1024 * 1024, "Invalid test-host executable size"
+          entitlements = linked_entitlements(path.read_bytes())
           assert entitlements["application-identifier"] == "dev.chartarchive.arcaea"
           assert entitlements["keychain-access-groups"] == ["dev.chartarchive.arcaea"]
           assert entitlements["get-task-allow"] is True
@@ -281,8 +337,8 @@ jobs:
             codesign --verify --strict "$framework"
             verify_adhoc "$framework"
           done < <(find "$app_path" -depth \( \( -type d -name '*.framework' \) -o \( -type f -name '*.dylib' \) \) -print0)
-          codesign -d --entitlements :- "$app_path" > "$work_dir/signed-app.entitlements"
-          codesign -d --entitlements :- "$appex_path" > "$work_dir/signed-extension.entitlements"
+          codesign -d --entitlements - "$app_path" > "$work_dir/signed-app.entitlements"
+          codesign -d --entitlements - "$appex_path" > "$work_dir/signed-extension.entitlements"
           WORK_DIR="$work_dir" python3 - <<'PY'
           import os
           import plistlib

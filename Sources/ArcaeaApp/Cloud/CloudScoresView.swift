@@ -206,6 +206,8 @@ struct CloudScoresView: View {
                     }
                     Button("保存密钥并刷新") {
                         if cloud.updateKey(key) {
+                            refreshTask?.cancel()
+                            refreshTask = nil
                             key = ""
                             showsKey = false
                         }
