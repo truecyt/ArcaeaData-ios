@@ -11,6 +11,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: YES
+    APP_GROUP_ID: group.dev.chartarchive.arcaea
 
 targets:
   ArcaeaCore:
@@ -32,6 +33,7 @@ targets:
       - path: Sources/ArcaeaApp
         excludes:
           - Info.plist
+          - "*.entitlements"
       - path: Resources/Catalog
         buildPhase: resources
         type: folder
@@ -45,7 +47,7 @@ targets:
       - target: ArcaeaCore
         embed: true
     info:
-      path: Sources/ArcaeaApp/Info.plist
+      path: build/generated/ArcaeaData-Info.plist
       properties:
         CFBundleDisplayName: "Arcaea 谱面档案"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
@@ -56,6 +58,8 @@ targets:
         UILaunchScreen: {}
         NSPhotoLibraryAddUsageDescription: "用于保存 Best 50 海报和导出结算原图到相册。"
         NSCameraUsageDescription: "用于拍摄结算图或扫描网页配对二维码。"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -69,6 +73,96 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea
         GENERATE_INFOPLIST_FILE: NO
+
+  ArcaeaShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/ArcaeaShareExtension
+        excludes:
+          - "*.entitlements"
+    dependencies:
+      - target: ArcaeaCore
+        embed: false
+    info:
+      path: build/generated/ArcaeaShareExtension-Info.plist
+      properties:
+        CFBundleDisplayName: "导入结算图"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
+        ArcaeaAppGroupID: "$(APP_GROUP_ID)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea.share
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        CODE_SIGN_ENTITLEMENTS: Sources/ArcaeaShareExtension/ArcaeaShareExtension.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+
+  ArcaeaDataWithShare:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/ArcaeaApp
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Resources/Catalog
+        buildPhase: resources
+        type: folder
+      - path: Resources/GradeIcons
+        buildPhase: resources
+        type: folder
+      - path: Resources/OCR
+        buildPhase: resources
+        type: folder
+    dependencies:
+      - target: ArcaeaCore
+        embed: true
+      - target: ArcaeaShareExtension
+        embed: true
+    info:
+      path: build/generated/ArcaeaDataWithShare-Info.plist
+      properties:
+        CFBundleDisplayName: "Arcaea 谱面档案"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundlePackageType: "$(PRODUCT_BUNDLE_PACKAGE_TYPE)"
+        LSRequiresIPhoneOS: true
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        NSPhotoLibraryAddUsageDescription: "用于保存 Best 50 海报和导出结算原图到相册。"
+        NSCameraUsageDescription: "用于拍摄结算图或扫描网页配对二维码。"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        ArcaeaAppGroupID: "$(APP_GROUP_ID)"
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.chartarchive.arcaea.import-shared
+            CFBundleURLSchemes:
+              - arcaeaarchive
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Sources/ArcaeaApp/ArcaeaDataWithShare.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ENABLE_SHARE_EXTENSION"
 
   ArcaeaDataTests:
     type: bundle.unit-test
@@ -95,3 +189,7 @@ schemes:
     test:
       targets:
         - ArcaeaDataTests
+  ArcaeaDataWithShare:
+    build:
+      targets:
+        ArcaeaDataWithShare: all

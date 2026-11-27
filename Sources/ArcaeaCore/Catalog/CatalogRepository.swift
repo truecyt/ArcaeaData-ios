@@ -8,13 +8,18 @@ public struct CatalogSnapshot: Sendable {
     public let version: String
     public let synced: Bool
     public let publishedAt: String?
+    public let webCatalogData: Data?
+    public let jacketsFpData: Data?
 
-    public init(songs: [Song], covers: CoverIndex, version: String, synced: Bool, publishedAt: String?) {
+    public init(songs: [Song], covers: CoverIndex, version: String, synced: Bool, publishedAt: String?,
+                webCatalogData: Data? = nil, jacketsFpData: Data? = nil) {
         self.songs = songs
         self.covers = covers
         self.version = version
         self.synced = synced
         self.publishedAt = publishedAt
+        self.webCatalogData = webCatalogData
+        self.jacketsFpData = jacketsFpData
     }
 }
 
@@ -36,13 +41,16 @@ public struct CatalogRepository {
         if let active = packages.readActive() { return active.contents.snapshot }
         let database = try resource("catalog-v2", fileExtension: "db")
         let webCatalog = try resource("web-catalog", fileExtension: "json")
-        let version = try JSONDecoder().decode(Version.self, from: Data(contentsOf: webCatalog)).version
+        let webCatalogData = try Data(contentsOf: webCatalog)
+        let jacketsFpData = try Data(contentsOf: resource("jackets-fp", fileExtension: "json", directory: "OCR"))
+        let version = try JSONDecoder().decode(Version.self, from: webCatalogData).version
         let coverIndex = try resource("cover-index", fileExtension: "tsv")
         let lines = try String(contentsOf: coverIndex, encoding: .utf8).components(separatedBy: .newlines)
         let covers = try CoverIndex.read(lines: lines)
 
         let songs = try loadBaseline(from: database)
-        return CatalogSnapshot(songs: songs, covers: covers, version: version, synced: false, publishedAt: nil)
+        return CatalogSnapshot(songs: songs, covers: covers, version: version, synced: false, publishedAt: nil,
+                               webCatalogData: webCatalogData, jacketsFpData: jacketsFpData)
     }
 
     public func activeWebCatalogData() throws -> Data {

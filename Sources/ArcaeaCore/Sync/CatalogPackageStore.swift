@@ -83,7 +83,8 @@ struct CatalogPackageStore {
         let fingerprints = try Data(contentsOf: locate(manifest.jacketsFp))
         _ = try JSONSerialization.jsonObject(with: fingerprints)
         let snapshot = CatalogSnapshot(songs: songs, covers: covers, version: manifest.catalogVersion,
-                                       synced: true, publishedAt: manifest.publishedAt.isEmpty ? nil : manifest.publishedAt)
+                                       synced: true, publishedAt: manifest.publishedAt.isEmpty ? nil : manifest.publishedAt,
+                                       webCatalogData: web, jacketsFpData: fingerprints)
         return Contents(snapshot: snapshot, webCatalog: web, jacketsFp: fingerprints)
     }
 

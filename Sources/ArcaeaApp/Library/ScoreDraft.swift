@@ -95,6 +95,32 @@ struct ScoreDraft {
         }
     }
 
+    init(reading: OcrReading?, notes: Int) {
+        self.init(record: nil, notes: notes)
+        score = reading?.score.map(String.init) ?? ""
+        far = reading?.far.map(String.init) ?? ""
+        lost = reading?.lost.map(String.init) ?? ""
+        shinyPure = reading?.shinyPure.map(String.init) ?? ""
+        clearStatus = ClearStatus(reading?.cleared)
+    }
+
+    init(returnState: OcrReturnState, notes: Int) {
+        self.init(record: nil, notes: notes)
+        if case let .editScore(_, _, _, scoreText, farText, lostText, shinyText, clearedIndex) = returnState {
+            score = scoreText
+            far = farText
+            lost = lostText
+            shinyPure = shinyText
+            clearStatus = ClearStatus.allCases.indices.contains(clearedIndex) ? ClearStatus.allCases[clearedIndex] : .unknown
+        }
+    }
+
+    func returnState(chartId: Int, reading: OcrReading?, reviewTitle: String?) -> OcrReturnState {
+        .editScore(chartId: chartId, reading: reading, reviewTitle: reviewTitle, scoreText: score,
+                   farText: far, lostText: lost, shinyText: shinyPure,
+                   clearedIndex: ClearStatus.allCases.firstIndex(of: clearStatus) ?? 2)
+    }
+
     var hasInput: Bool {
         ![score, far, lost, shinyPure].allSatisfy { $0.trimmed.isEmpty }
     }

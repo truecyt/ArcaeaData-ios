@@ -1,6 +1,15 @@
 import ArcaeaCore
 import SwiftUI
 
+struct OcrScoreEditorActions {
+    let showOriginal: (ScoreDraft) -> Void
+    let exportOriginal: (ScoreDraft) -> Void
+    let editRegions: (ScoreDraft) -> Void
+    let showDiagnostics: (ScoreDraft) -> Void
+    let cancel: (ScoreDraft) -> Void
+    let saved: () -> Void
+}
+
 @MainActor
 struct ScoreEditorSheet: View {
     private enum Field: Hashable {
@@ -10,6 +19,7 @@ struct ScoreEditorSheet: View {
     let song: Song
     let chart: Chart
     let record: LocalScore?
+    let ocrActions: OcrScoreEditorActions?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -18,11 +28,13 @@ struct ScoreEditorSheet: View {
     @State private var draft: ScoreDraft
     @State private var actionError: String?
 
-    init(song: Song, chart: Chart, record: LocalScore?) {
+    init(song: Song, chart: Chart, record: LocalScore?, initialDraft: ScoreDraft? = nil,
+         ocrActions: OcrScoreEditorActions? = nil) {
         self.song = song
         self.chart = chart
         self.record = record
-        _draft = State(initialValue: ScoreDraft(record: record, notes: chart.notes))
+        self.ocrActions = ocrActions
+        _draft = State(initialValue: initialDraft ?? ScoreDraft(record: record, notes: chart.notes))
     }
 
     var body: some View {
@@ -91,6 +103,18 @@ struct ScoreEditorSheet: View {
                             .listRowBackground(Ink.color(Ink.surface))
                     }
                 }
+
+                if let ocrActions {
+                    Section("结算原图") {
+                        Group {
+                            Button("查看原图") { ocrActions.showOriginal(draft) }
+                            Button("导出相册") { ocrActions.exportOriginal(draft) }
+                            Button("调整识别框") { ocrActions.editRegions(draft) }
+                            Button("诊断日志") { ocrActions.showDiagnostics(draft) }
+                        }
+                        .listRowBackground(Ink.color(Ink.surface))
+                    }
+                }
             }
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -99,7 +123,10 @@ struct ScoreEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") {
+                        if let ocrActions { ocrActions.cancel(draft) }
+                        else { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
@@ -160,7 +187,8 @@ struct ScoreEditorSheet: View {
         do {
             let value = try draft.validatedScore()
             try store.saveScore(chart: chart, score: value.value, judgments: value.judgments, cleared: value.cleared)
-            dismiss()
+            if let ocrActions { ocrActions.saved() }
+            else { dismiss() }
         } catch {
             actionError = error.localizedDescription
             focusedField = nil

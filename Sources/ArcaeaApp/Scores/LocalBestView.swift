@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct LocalBestView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var ocr: OcrFlowCoordinator
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsDeleteScores = false
     @State private var showsBest50 = false
@@ -18,6 +19,10 @@ struct LocalBestView: View {
             if isReady {
                 metrics
                     .bestListRow()
+                Button(action: ocr.beginImport) {
+                    Label("导入结算图", systemImage: "photo.badge.plus")
+                }
+                .bestListRow()
                 Text("Best 50")
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
