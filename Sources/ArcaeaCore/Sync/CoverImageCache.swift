@@ -5,6 +5,9 @@ import ImageIO
 import UniformTypeIdentifiers
 
 public actor CoverImageCache {
+    private static let productionEndpoint = URLComponents(string: CoverIndex.defaultBaseUrl)
+    private static let invalidFilenameCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))
+
     private let cacheDirectory: URL
     private let session: URLSession
     private let redirectPolicy = NoRedirects()
@@ -65,8 +68,22 @@ public actor CoverImageCache {
     }
 
     private static func isProductionURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "covers.truecyt.top"
-            && (url.port == nil || url.port == 443) && url.user == nil && url.password == nil
+        guard let endpoint = productionEndpoint,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == endpoint.scheme,
+              components.host?.lowercased() == endpoint.host,
+              components.port == nil || components.port == 443,
+              components.user == nil, components.password == nil,
+              components.percentEncodedQuery == nil, components.percentEncodedFragment == nil else { return false }
+
+        let path = components.percentEncodedPath
+        let prefix = endpoint.percentEncodedPath
+        // Match the directory before decoding so escaped path separators cannot change its boundary.
+        guard path.hasPrefix(prefix),
+              let filename = String(path.dropFirst(prefix.count)).removingPercentEncoding,
+              filename.count > ".webp".count, filename.lowercased().hasSuffix(".webp"),
+              filename.rangeOfCharacter(from: invalidFilenameCharacters) == nil else { return false }
+        return true
     }
 
     private static func decode(_ data: Data) -> CGImage? {
