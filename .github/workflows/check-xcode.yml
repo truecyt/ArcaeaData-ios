@@ -1,0 +1,11 @@
+name: Check Xcode
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  check:
+    runs-on: macos-26
+    steps:
+      - run: |
+          xcodebuild -version
+          swift --version
