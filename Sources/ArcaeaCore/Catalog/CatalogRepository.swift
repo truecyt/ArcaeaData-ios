@@ -23,13 +23,17 @@ public struct CatalogRepository {
 
     private let bundle: Bundle
     private let baselineDatabaseURL: URL
+    private let packages: CatalogPackageStore
 
-    public init(bundle: Bundle = .main, baselineDatabaseURL: URL = FilePaths.catalogBaselineDB) {
+    public init(bundle: Bundle = .main, baselineDatabaseURL: URL = FilePaths.catalogBaselineDB,
+                syncRoot: URL = FilePaths.catalogSyncRoot) {
         self.bundle = bundle
         self.baselineDatabaseURL = baselineDatabaseURL
+        packages = CatalogPackageStore(root: syncRoot)
     }
 
     public func loadSnapshot() throws -> CatalogSnapshot {
+        if let active = packages.readActive() { return active.contents.snapshot }
         let database = try resource("catalog-v2", fileExtension: "db")
         let webCatalog = try resource("web-catalog", fileExtension: "json")
         let version = try JSONDecoder().decode(Version.self, from: Data(contentsOf: webCatalog)).version
@@ -39,6 +43,16 @@ public struct CatalogRepository {
 
         let songs = try loadBaseline(from: database)
         return CatalogSnapshot(songs: songs, covers: covers, version: version, synced: false, publishedAt: nil)
+    }
+
+    public func activeWebCatalogData() throws -> Data {
+        if let active = packages.readActive() { return active.contents.webCatalog }
+        return try Data(contentsOf: resource("web-catalog", fileExtension: "json"))
+    }
+
+    public func activeJacketsFpData() throws -> Data {
+        if let active = packages.readActive() { return active.contents.jacketsFp }
+        return try Data(contentsOf: resource("jackets-fp", fileExtension: "json", directory: "OCR"))
     }
 
     private func loadBaseline(from bundledURL: URL) throws -> [Song] {
@@ -56,8 +70,8 @@ public struct CatalogRepository {
         return try CatalogDatabase.readSongs(from: baselineDatabaseURL)
     }
 
-    private func resource(_ name: String, fileExtension suffix: String) throws -> URL {
-        guard let url = bundle.url(forResource: name, withExtension: suffix, subdirectory: "Catalog") else {
+    private func resource(_ name: String, fileExtension suffix: String, directory: String = "Catalog") throws -> URL {
+        guard let url = bundle.url(forResource: name, withExtension: suffix, subdirectory: directory) else {
             throw MissingResource(filename: "\(name).\(suffix)")
         }
         return url

@@ -1,6 +1,21 @@
 import Foundation
 
 public enum CatalogDatabase {
+    static func verifiedSongs(from url: URL, variants: [Int: Int]) throws -> [Song] {
+        let db = try SQLiteDatabase(path: url.path, readOnly: true)
+        guard try db.quickCheck() else { throw InvalidRow(table: "database integrity") }
+        let count = try db.query("SELECT COUNT(*) AS total FROM charts") { $0.int("total") }.first ?? nil
+        let songs = try readSongs(from: url, variants: variants)
+        let charts = songs.flatMap(\.charts)
+        // Counting the underlying table also detects charts lost in the songs JOIN.
+        guard !charts.isEmpty, charts.count == count,
+              Set(charts.map(\.id)).count == charts.count,
+              charts.allSatisfy({ $0.constant.isFinite && $0.constant > 0 && $0.notes > 0 }) else {
+            throw InvalidRow(table: "charts")
+        }
+        return songs
+    }
+
     public static func readSongs(from dbURL: URL, variants: [Int: Int] = SongVariants.defaultMap) throws -> [Song] {
         let db = try SQLiteDatabase(path: dbURL.path, readOnly: true)
         let rows = try db.query("""

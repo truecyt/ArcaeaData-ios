@@ -95,7 +95,7 @@ final class CatalogTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let baseline = directory.appendingPathComponent("catalog").appendingPathComponent("catalog-v2.db")
-        let repository = CatalogRepository(baselineDatabaseURL: baseline)
+        let repository = CatalogRepository(baselineDatabaseURL: baseline, syncRoot: directory.appendingPathComponent("sync"))
         let initial = try repository.loadSnapshot()
         XCTAssertEqual(initial.songs.count, 559)
         XCTAssertEqual(initial.version, "7.3.0-workbook-3")

@@ -1,8 +1,9 @@
 import Foundation
 
 public struct CoverIndex: Sendable {
-    public static let defaultBaseUrl = "https://covers.truecyt.top/low/"
-    public static let empty = CoverIndex(urls: [:], chartIDs: [])
+    public static let defaultBaseUrl = CatalogOrigin.defaultCoversBase
+    public static let empty = CoverIndex(urls: [:], chartIDs: [], baseUrl: defaultBaseUrl)
+    public let baseUrl: String
 
     private static let filenameCharacters = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._*"
@@ -11,9 +12,10 @@ public struct CoverIndex: Sendable {
     private let urls: [Int: String]
     private let chartIDs: [Int]
 
-    private init(urls: [Int: String], chartIDs: [Int]) {
+    private init(urls: [Int: String], chartIDs: [Int], baseUrl: String) {
         self.urls = urls
         self.chartIDs = chartIDs
+        self.baseUrl = baseUrl
     }
 
     public static func read(lines: [String], baseUrl: String = defaultBaseUrl) throws -> CoverIndex {
@@ -43,7 +45,7 @@ public struct CoverIndex: Sendable {
             urls[chartID] = prefix + encoded
             chartIDs.append(chartID)
         }
-        return CoverIndex(urls: urls, chartIDs: chartIDs)
+        return CoverIndex(urls: urls, chartIDs: chartIDs, baseUrl: prefix)
     }
 
     public func url(for chartId: Int) -> String? {
