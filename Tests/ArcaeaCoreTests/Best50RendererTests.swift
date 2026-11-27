@@ -66,8 +66,7 @@ final class Best50RendererTests: XCTestCase {
     func testCachedArtworkIsCroppedAndDrawnUpright() async throws {
         let (directory, cache) = try makeFixture()
         let (best, covers) = try populatedBest()
-        // Lossless 80x40 WebP. The center is red over blue, with magenta side bands.
-        let bytes = try XCTUnwrap(Data(base64Encoded: "UklGRjYAAABXRUJQVlA4TCkAAAAvT8AJABcQ8y8gKPJ/tPkPj0BN20ZQSZZkaX7z3RbR/wmga+R4exgfAAA="))
+        let bytes = try coverFixture()
         let coverURL = try XCTUnwrap(covers.url(for: 1))
         let cachedFile = await cache.diskFileURL(for: coverURL)
         try bytes.write(to: cachedFile)
@@ -82,6 +81,31 @@ final class Best50RendererTests: XCTestCase {
         XCTAssertEqual(try rgb(poster, 80, 428), 0x0000FF)
         XCTAssertEqual(try rgb(poster, 413, 378), 0xFF0000)
         XCTAssertEqual(try rgb(poster, 413, 396), 0x0000FF)
+    }
+
+    func testFullBest50DrawsAllFiveFinalRowCovers() async throws {
+        let (directory, cache) = try makeFixture()
+        let (best, covers) = try populatedBest(count: 50)
+        XCTAssertEqual(best.entries.count, 50)
+        let bytes = try coverFixture()
+        // Only ranks 46 through 50 have this distinctive cached artwork.
+        for id in 46...50 {
+            let url = try XCTUnwrap(covers.url(for: id))
+            let file = await cache.diskFileURL(for: url)
+            try bytes.write(to: file)
+        }
+        let file = try await Best50Renderer.generatePNG(
+            best: best, covers: covers, coverCache: cache, gradeIconProvider: { _ in nil },
+            outputDirectory: directory, now: now
+        )
+        let poster = try decode(file)
+        XCTAssertEqual(poster.width, 2200)
+        XCTAssertEqual(poster.height, 1814)
+        // Tenth-row cards begin at y=1614. Sample the center of both color bands.
+        for (column, x) in [112, 536, 960, 1384, 1808].enumerated() {
+            XCTAssertEqual(try rgb(poster, x, 1650), 0xFF0000, "rank \(46 + column)")
+            XCTAssertEqual(try rgb(poster, x, 1702), 0x0000FF, "rank \(46 + column)")
+        }
     }
 
     func testExpiredCacheFilesPrunedAfter24Hours() async throws {
@@ -116,9 +140,14 @@ final class Best50RendererTests: XCTestCase {
         return (directory, CoverImageCache(cacheDirectory: covers, session: session))
     }
 
-    private func populatedBest() throws -> (LocalBest, CoverIndex) {
+    private func coverFixture() throws -> Data {
+        // Lossless 80x40 WebP. The center is red over blue, with magenta side bands.
+        try XCTUnwrap(Data(base64Encoded: "UklGRjYAAABXRUJQVlA4TCkAAAAvT8AJABcQ8y8gKPJ/tPkPj0BN20ZQSZZkaX7z3RbR/wmga+R4exgfAAA="))
+    }
+
+    private func populatedBest(count: Int = 12) throws -> (LocalBest, CoverIndex) {
         let alias = ChartVariant(title: "Beyond Alias", artist: "", pack: "Final Verdict")
-        let charts = (1...12).map {
+        let charts = (1...count).map {
             Chart(id: $0, songId: 1, difficulty: $0 == 1 ? .byd : .ftr, level: "10", constant: 10,
                   notes: 1417, version: "", variant: $0 == 1 ? alias : nil)
         }
