@@ -69,9 +69,11 @@ final class CatalogSyncTests: XCTestCase {
         XCTAssertEqual(store.catalogState, .ready)
         XCTAssertFalse(store.snapshot.synced)
         XCTAssertNil(store.catalogUpdateMessage)
+        XCTAssertNil(store.lastCatalogCheck)
         XCTAssertEqual(CatalogProtocol.server.paths, ["manifest.json"])
         await store.checkCatalogUpdate()
         XCTAssertTrue(store.catalogUpdateMessage?.contains("404") == true)
+        XCTAssertNil(store.lastCatalogCheck)
         let oldVersion = store.snapshot.version
         store.isInOcrFlow = true
         try package.serve()
@@ -83,7 +85,26 @@ final class CatalogSyncTests: XCTestCase {
         XCTAssertEqual(store.snapshot.version, "v1")
         XCTAssertTrue(store.snapshot.synced)
         XCTAssertEqual(store.snapshot.covers.baseUrl, "https://covers.truecyt.top/test-covers/")
-        XCTAssertNotNil(store.lastCatalogCheck)
+        let status = await sync.status()
+        let successfulCheck = try XCTUnwrap(status.lastCheckedAt)
+        XCTAssertEqual(store.lastCatalogCheck, successfulCheck)
+
+        CatalogProtocol.server.reset()
+        await store.checkCatalogUpdate()
+        XCTAssertTrue(store.catalogUpdateMessage?.contains("404") == true)
+        XCTAssertEqual(store.lastCatalogCheck, successfulCheck)
+
+        let relaunchedStore = AppStore(
+            catalogRepository: repository,
+            scoresDatabaseURL: root.appendingPathComponent("scores.db"),
+            coverCache: CoverImageCache(cacheDirectory: root.appendingPathComponent("covers"), session: session),
+            catalogSync: CatalogSync(syncRoot: root, sessionConfiguration: configuration)
+        )
+        await relaunchedStore.load()
+        await relaunchedStore.catalogCheckTask?.value
+        XCTAssertTrue(relaunchedStore.snapshot.synced)
+        XCTAssertNil(relaunchedStore.catalogUpdateMessage)
+        XCTAssertEqual(relaunchedStore.lastCatalogCheck, successfulCheck)
     }
 
     @MainActor
