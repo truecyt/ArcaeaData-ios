@@ -54,6 +54,41 @@ final class CatalogSyncTests: XCTestCase {
         XCTAssertTrue(try repository.loadSnapshot().covers.url(for: 42)?.hasSuffix("/third.webp") == true)
     }
 
+    func testRepairingCurrentGenerationPreservesPreviousGenerationBlobs() async throws {
+        let firstCover = package.blob("coverIndex", in: root)
+        let firstData = try XCTUnwrap(package.files["coverIndex"])
+        try await activate()
+        package.version = "v2"
+        package.files["coverIndex"] = Data("42\tsecond.webp".utf8)
+        try await activate()
+        let secondCover = package.blob("coverIndex", in: root)
+        var corrupt = try Data(contentsOf: secondCover)
+        corrupt[0] ^= 1
+        try corrupt.write(to: secondCover)
+
+        try await activate()
+        XCTAssertEqual(CatalogProtocol.server.paths, ["manifest.json", "coverIndex"])
+        XCTAssertEqual(try Data(contentsOf: secondCover), package.files["coverIndex"])
+        XCTAssertEqual(try Data(contentsOf: firstCover), firstData)
+        XCTAssertEqual(try repository.loadSnapshot().version, "v2")
+
+        package.version = "v3"
+        package.files["coverIndex"] = Data("42\tthird.webp".utf8)
+        try await activate()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstCover.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondCover.path))
+    }
+
+    func testManifestAndBlobRequestsHaveDistinctTimeouts() async throws {
+        try await activate()
+        let requests = CatalogProtocol.server.requests
+        XCTAssertEqual(requests.count, 5)
+        XCTAssertEqual(requests.first?.timeoutInterval, 15)
+        for blob in requests.dropFirst() {
+            XCTAssertEqual(blob.timeoutInterval, 20, blob.url?.lastPathComponent ?? "blob")
+        }
+    }
+
     func test304ReturnsNotModifiedAndOmitsEtagWhenNoActiveManifest() async throws {
         try await activate()
         XCTAssertNil(CatalogProtocol.server.requests.first?.value(forHTTPHeaderField: "If-None-Match"))
