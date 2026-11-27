@@ -52,7 +52,7 @@ struct LibraryView: View {
             case .filters:
                 LibraryFilterSheet(songs: store.snapshot.songs, query: $query)
             case .data:
-                CatalogDataSheet(state: store.catalogState, version: store.snapshot.version)
+                CatalogDataSheet()
             }
         }
     }
@@ -230,41 +230,5 @@ private struct LibrarySongCard: View {
         .background(PackPalette.gradient(for: song.pack), in: RoundedRectangle(cornerRadius: 16))
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
-    }
-}
-
-@MainActor
-private struct CatalogDataSheet: View {
-    let state: AppStore.LoadState
-    let version: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Group {
-                    LabeledContent("来源", value: "内置曲库")
-                    switch state {
-                    case .loading:
-                        ProgressView("正在读取版本…")
-                    case let .failed(message):
-                        Text("无法读取曲库版本。\(message)")
-                            .foregroundStyle(Ink.color(Ink.dangerText))
-                    case .ready:
-                        LabeledContent("曲库版本", value: version)
-                    }
-                }
-                .listRowBackground(Ink.color(Ink.surface))
-            }
-            .scrollContentBackground(.hidden)
-            .background(Ink.color(Ink.background).ignoresSafeArea())
-            .navigationTitle("数据")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
     }
 }

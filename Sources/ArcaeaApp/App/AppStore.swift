@@ -15,32 +15,54 @@ final class AppStore: ObservableObject {
     @Published private(set) var localBest = LocalBest.from(songs: [], scores: [:])
     @Published private(set) var catalogState: LoadState = .loading
     @Published private(set) var scoresState: LoadState = .loading
+    @Published private(set) var lastCatalogCheck: Date?
+    @Published private(set) var catalogUpdateMessage: String?
+    @Published private(set) var isCheckingCatalog = false
+    @Published private(set) var precacheProgress: PrecacheProgress?
+    @Published private(set) var isPrecaching = false
+    var isInOcrFlow = false {
+        didSet {
+            if !isInOcrFlow, let pendingSnapshot {
+                self.pendingSnapshot = nil
+                apply(pendingSnapshot)
+            }
+        }
+    }
 
-    let coverCache: CoverImageCache
+    private(set) var coverCache: CoverImageCache
+    private(set) var catalogCheckTask: Task<Void, Never>?
 
     private let catalogRepository: CatalogRepository
+    private let catalogSync: CatalogSync
     private let scoresDatabaseURL: URL
     private var scoreStore: ScoreStore?
+    private var isLoadingCatalog = false
+    private var checkingManually = false
+    private var pendingSnapshot: CatalogSnapshot?
+    private var precacheTask: Task<Void, Never>?
+    private var precacheID: UUID?
 
     init(
         catalogRepository: CatalogRepository = CatalogRepository(),
         scoresDatabaseURL: URL = FilePaths.scoresDB,
-        coverCache: CoverImageCache = CoverImageCache(cacheDirectory: FilePaths.coversCacheDir, session: .shared)
+        coverCache: CoverImageCache = CoverImageCache(cacheDirectory: FilePaths.coversCacheDir, session: .shared),
+        catalogSync: CatalogSync = CatalogSync()
     ) {
         self.catalogRepository = catalogRepository
         self.scoresDatabaseURL = scoresDatabaseURL
         self.coverCache = coverCache
+        self.catalogSync = catalogSync
     }
 
-    func load() {
-        loadCatalog()
+    func load() async {
         loadScores()
+        await loadCatalog()
     }
 
     func retryCatalog() {
         guard case .failed = catalogState else { return }
         catalogState = .loading
-        loadCatalog()
+        Task { await loadCatalog() }
     }
 
     func retryScores() {
@@ -64,15 +86,116 @@ final class AppStore: ObservableObject {
         rebuildBest()
     }
 
-    private func loadCatalog() {
-        guard catalogState == .loading else { return }
+    private func loadCatalog() async {
+        guard catalogState == .loading, !isLoadingCatalog else { return }
+        isLoadingCatalog = true
+        defer { isLoadingCatalog = false }
         do {
-            snapshot = try catalogRepository.loadSnapshot()
-            rebuildBest()
+            let local = try await readSnapshot()
+            apply(local)
             catalogState = .ready
+            beginCatalogCheck(manual: false)
         } catch {
             catalogState = .failed(error.localizedDescription)
         }
+    }
+
+    private func readSnapshot() async throws -> CatalogSnapshot {
+        let repository = catalogRepository
+        return try await Task.detached(priority: .utility) { try repository.loadSnapshot() }.value
+    }
+
+    private func apply(_ next: CatalogSnapshot) {
+        let resumePrecache = precacheTask?.isCancelled == false
+        precacheTask?.cancel()
+        precacheTask = nil
+        precacheID = nil
+        precacheProgress = nil
+        isPrecaching = false
+        if coverCache.coversBaseUrl != next.covers.baseUrl {
+            let old = coverCache
+            coverCache = old.scoped(to: next.covers.baseUrl)
+            Task { await old.retire() }
+        }
+        snapshot = next
+        rebuildBest()
+        if resumePrecache { startCoverPrecache() }
+    }
+
+    func checkCatalogUpdate() async {
+        if let task = catalogCheckTask {
+            let alreadyManual = checkingManually
+            await task.value
+            if alreadyManual { return }
+        }
+        if catalogCheckTask == nil { beginCatalogCheck(manual: true) }
+        await catalogCheckTask?.value
+    }
+
+    private func beginCatalogCheck(manual: Bool) {
+        isCheckingCatalog = true
+        checkingManually = manual
+        if manual { catalogUpdateMessage = nil }
+        catalogCheckTask = Task {
+            if lastCatalogCheck == nil { lastCatalogCheck = await catalogSync.status().lastCheckedAt }
+            let result = await catalogSync.sync(manual: manual)
+            lastCatalogCheck = Date()
+            switch result {
+            case .notModified, .upToDate:
+                if manual { catalogUpdateMessage = "曲库已是最新版本。" }
+            case let .failed(message):
+                if manual { catalogUpdateMessage = "检查失败。\(message)" }
+            case .updated:
+                do {
+                    let updated = try await readSnapshot()
+                    if isInOcrFlow {
+                        pendingSnapshot = updated
+                        if manual { catalogUpdateMessage = "已下载新曲库，结束识别后生效。" }
+                    } else {
+                        apply(updated)
+                        catalogState = .ready
+                        if manual { catalogUpdateMessage = "已更新至 \(updated.version)。" }
+                    }
+                } catch {
+                    if manual { catalogUpdateMessage = "无法读取新曲库。\(error.localizedDescription)" }
+                }
+            }
+            isCheckingCatalog = false
+            checkingManually = false
+            catalogCheckTask = nil
+        }
+    }
+
+    func startCoverPrecache() {
+        guard !isPrecaching, catalogState == .ready else { return }
+        let urls = snapshot.covers.allUrls()
+        let cache = coverCache
+        let id = UUID()
+        precacheID = id
+        precacheProgress = nil
+        isPrecaching = true
+        precacheTask = Task {
+            let result = await cache.precache(urls: urls) { progress in
+                Task { @MainActor in
+                    guard self.precacheID == id, progress.done >= (self.precacheProgress?.done ?? 0) else { return }
+                    self.precacheProgress = progress
+                }
+            }
+            guard precacheID == id else { return }
+            precacheID = nil
+            precacheProgress = result
+            isPrecaching = false
+            precacheTask = nil
+        }
+    }
+
+    func cancelCoverPrecache() { precacheTask?.cancel() }
+
+    func generateBest50Image() async throws -> URL {
+        let icons = GradeIcon.images.compactMapValues(\.cgImage)
+        return try await Best50Renderer.generatePNG(best: localBest, covers: snapshot.covers, coverCache: coverCache,
+                                                    gradeIconProvider: { icons[$0] }, outputDirectory: FilePaths.best50CacheDir,
+                                                    now: Date())
     }
 
     private func loadScores() {

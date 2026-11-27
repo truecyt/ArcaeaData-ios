@@ -4,41 +4,139 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+public struct PrecacheProgress: Sendable {
+    public fileprivate(set) var done = 0
+    public fileprivate(set) var downloaded = 0
+    public let total: Int
+    public fileprivate(set) var failed = 0
+    public fileprivate(set) var cancelled = false
+}
+
+public typealias PrecacheResult = PrecacheProgress
+
 public actor CoverImageCache {
-    private static let productionEndpoint = URLComponents(string: CoverIndex.defaultBaseUrl)
     private static let invalidFilenameCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))
 
     private let cacheDirectory: URL
     private let session: URLSession
+    private let endpoint: URLComponents?
+    public nonisolated let coversBaseUrl: String
     private let redirectPolicy = NoRedirects()
     private let memory = NSCache<NSString, CGImage>()
-    private var inFlight: [String: Task<CGImage?, Never>] = [:]
+    private var inFlight: [String: Flight] = [:]
+    private var retired = false
 
-    public init(cacheDirectory: URL, session: URLSession) {
+    private enum Fetch {
+        case cached(CGImage), fetched(CGImage, persisted: Bool), failed, cancelled
+    }
+
+    private struct Flight {
+        let id: UUID
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<Fetch, Never>]
+    }
+
+    public init(cacheDirectory: URL, session: URLSession, coversBaseUrl: String = CoverIndex.defaultBaseUrl) {
         self.cacheDirectory = cacheDirectory
         self.session = session
+        self.coversBaseUrl = coversBaseUrl
+        endpoint = CatalogOrigin.allowedCoversBase(coversBaseUrl) ? URLComponents(string: coversBaseUrl) : nil
         memory.countLimit = 128
     }
 
+    public nonisolated func scoped(to baseUrl: String) -> CoverImageCache {
+        CoverImageCache(cacheDirectory: cacheDirectory, session: session, coversBaseUrl: baseUrl)
+    }
+
+    public func retire() {
+        retired = true
+        for flight in inFlight.values {
+            flight.task.cancel()
+            for waiter in flight.waiters.values { waiter.resume(returning: .cancelled) }
+        }
+        inFlight.removeAll()
+    }
+
     public func cachedCGImage(for urlString: String) -> CGImage? {
-        let key = urlString as NSString
-        if let image = memory.object(forKey: key) { return image }
+        if let image = memory.object(forKey: urlString as NSString) { return image }
+        return diskImage(for: urlString)
+    }
+
+    private func diskImage(for urlString: String) -> CGImage? {
         guard let data = try? Data(contentsOf: diskFileURL(for: urlString)),
               let image = Self.decode(data) else { return nil }
-
-        memory.setObject(image, forKey: key)
+        memory.setObject(image, forKey: urlString as NSString)
         return image
     }
 
     public func loadCGImage(for urlString: String) async -> CGImage? {
-        guard let url = URL(string: urlString), Self.isProductionURL(url), !Task.isCancelled else { return nil }
-        if let task = inFlight[urlString] { return await task.value }
-        if let image = cachedCGImage(for: urlString) { return image }
+        switch await fetch(urlString, requireDisk: false) {
+        case let .cached(image), let .fetched(image, _): return image
+        case .failed, .cancelled: return nil
+        }
+    }
 
-        let task = Task { await download(url, cacheKey: urlString) }
-        inFlight[urlString] = task
-        defer { inFlight[urlString] = nil }
-        return await task.value
+    public func precache(urls: [String], maxConcurrency: Int = 4,
+                         onProgress: @Sendable (PrecacheProgress) -> Void) async -> PrecacheResult {
+        var seen = Set<String>()
+        let unique = urls.filter { seen.insert($0).inserted }
+        var progress = PrecacheProgress(total: unique.count)
+        onProgress(progress)
+        var next = unique.makeIterator()
+        await withTaskGroup(of: Fetch.self) { group in
+            for _ in 0..<min(max(1, maxConcurrency), 4) {
+                guard !Task.isCancelled, !retired, let url = next.next() else { break }
+                group.addTask { await self.fetch(url, requireDisk: true) }
+            }
+            for await result in group {
+                switch result {
+                case .cancelled: continue
+                case .cached: break
+                case .fetched(_, persisted: true): progress.downloaded += 1
+                case .fetched(_, persisted: false), .failed: progress.failed += 1
+                }
+                progress.done += 1
+                onProgress(progress)
+                if !Task.isCancelled, !retired, let url = next.next() {
+                    group.addTask { await self.fetch(url, requireDisk: true) }
+                }
+            }
+        }
+        progress.cancelled = Task.isCancelled || retired
+        return progress
+    }
+
+    private func fetch(_ key: String, requireDisk: Bool) async -> Fetch {
+        guard !Task.isCancelled, !retired else { return .cancelled }
+        guard let url = URL(string: key), isProductionURL(url) else { return .failed }
+        if let image = requireDisk ? diskImage(for: key) : cachedCGImage(for: key) { return .cached(image) }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, !retired else { return continuation.resume(returning: .cancelled) }
+                if inFlight[key] != nil {
+                    inFlight[key]?.waiters[waiterID] = continuation
+                    return
+                }
+                let id = UUID()
+                let task = Task {
+                    let result = await download(url, cacheKey: key)
+                    guard inFlight[key]?.id == id, let flight = inFlight.removeValue(forKey: key) else { return }
+                    for waiter in flight.waiters.values { waiter.resume(returning: result) }
+                }
+                inFlight[key] = Flight(id: id, task: task, waiters: [waiterID: continuation])
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(waiterID, for: key) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID, for key: String) {
+        guard let waiter = inFlight[key]?.waiters.removeValue(forKey: id) else { return }
+        waiter.resume(returning: .cancelled)
+        if inFlight[key]?.waiters.isEmpty == true {
+            inFlight.removeValue(forKey: key)?.task.cancel()
+        }
     }
 
     public func diskFileURL(for urlString: String) -> URL {
@@ -47,28 +145,30 @@ public actor CoverImageCache {
         return cacheDirectory.appendingPathComponent(name, isDirectory: false)
     }
 
-    private func download(_ url: URL, cacheKey: String) async -> CGImage? {
+    private func download(_ url: URL, cacheKey: String) async -> Fetch {
         // Background sessions automatically follow redirects and cannot enforce this policy.
-        guard session.configuration.identifier == nil else { return nil }
+        guard session.configuration.identifier == nil, !Task.isCancelled else { return .failed }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        guard let (data, response) = try? await session.data(for: request, delegate: redirectPolicy),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let responseURL = http.url, Self.isProductionURL(responseURL),
-              let image = Self.decode(data) else { return nil }
+        guard let (file, response) = try? await session.download(for: request, delegate: redirectPolicy) else { return .failed }
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let responseURL = http.url, responseURL == url, isProductionURL(responseURL),
+              !Task.isCancelled, !retired, let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+              let image = Self.decode(data) else { return .failed }
 
+        memory.setObject(image, forKey: cacheKey as NSString)
         do {
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
             try? FilePaths.excludeFromBackup(cacheDirectory)
             try data.write(to: diskFileURL(for: cacheKey), options: .atomic)
+            return .fetched(image, persisted: true)
         } catch {
-            // A disk failure still allows this response to serve the current session.
+            return .fetched(image, persisted: false)
         }
-        memory.setObject(image, forKey: cacheKey as NSString)
-        return image
     }
 
-    private static func isProductionURL(_ url: URL) -> Bool {
-        guard let endpoint = productionEndpoint,
+    private func isProductionURL(_ url: URL) -> Bool {
+        guard let endpoint,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == endpoint.scheme,
               components.host?.lowercased() == endpoint.host,
@@ -82,7 +182,7 @@ public actor CoverImageCache {
         guard path.hasPrefix(prefix),
               let filename = String(path.dropFirst(prefix.count)).removingPercentEncoding,
               filename.count > ".webp".count, filename.lowercased().hasSuffix(".webp"),
-              filename.rangeOfCharacter(from: invalidFilenameCharacters) == nil else { return false }
+              filename.rangeOfCharacter(from: Self.invalidFilenameCharacters) == nil else { return false }
         return true
     }
 

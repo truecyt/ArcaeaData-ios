@@ -59,7 +59,7 @@ func formattedScore(_ score: Int) -> String {
 struct GradeIcon: View {
     let score: Int
 
-    private static let images: [String: UIImage] = {
+    static let images: [String: UIImage] = {
         let suffixes = ["EX+": "ex_plus", "EX": "ex", "AA": "aa", "A": "a", "B": "b", "C": "c", "D": "d"]
         return suffixes.compactMapValues { suffix in
             guard let url = Bundle.main.url(forResource: "grade_\(suffix)", withExtension: "png",

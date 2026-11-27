@@ -6,6 +6,7 @@ struct LocalBestView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsDeleteScores = false
+    @State private var showsBest50 = false
     @State private var deletionPrompt: ScoreDeletionPrompt?
 
     private var isReady: Bool {
@@ -21,6 +22,10 @@ struct LocalBestView: View {
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                     .bestListRow()
+                Button { showsBest50 = true } label: {
+                    Label("生成 Best 50 海报", systemImage: "photo")
+                }
+                .bestListRow()
                 if store.scores.count > store.localBest.recordedCount {
                     let unavailableCount = store.scores.count - store.localBest.recordedCount
                     Text("另有 \(unavailableCount) 条本地成绩的谱面未收录于当前曲库。")
@@ -73,6 +78,7 @@ struct LocalBestView: View {
         .sheet(isPresented: $showsDeleteScores) {
             DeleteScoresSheet()
         }
+        .sheet(isPresented: $showsBest50) { Best50PreviewSheet() }
         .scoreDeletionConfirmation($deletionPrompt)
     }
 

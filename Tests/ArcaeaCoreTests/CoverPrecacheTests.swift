@@ -81,16 +81,14 @@ final class CoverPrecacheTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let server = CoverServer(image: image)
-        let key = UUID().uuidString
-        ControlledCoverProtocol.register(server, for: key)
+        ControlledCoverProtocol.register(server)
         let config = URLSessionConfiguration.ephemeral
-        config.httpAdditionalHeaders = ["X-Test-Case": key]
         config.protocolClasses = [ControlledCoverProtocol.self]
         let session = URLSession(configuration: config)
         addTeardownBlock {
             server.releaseAll()
             session.invalidateAndCancel()
-            ControlledCoverProtocol.register(nil, for: key)
+            ControlledCoverProtocol.register(nil)
             try FileManager.default.removeItem(at: directory)
         }
         return (CoverImageCache(cacheDirectory: directory, session: session, coversBaseUrl: baseUrl), server)
@@ -165,15 +163,18 @@ private final class CoverServer: @unchecked Sendable {
 
 private final class ControlledCoverProtocol: URLProtocol {
     private static let queue = DispatchQueue(label: "cover.precache.registry")
-    private static var servers: [String: CoverServer] = [:]
+    private static var fixture: CoverServer?
     private var server: CoverServer?
 
-    static func register(_ server: CoverServer?, for key: String) { queue.sync { servers[key] = server } }
+    static func register(_ server: CoverServer?) { queue.sync { fixture = server } }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        server = Self.queue.sync { Self.servers[request.value(forHTTPHeaderField: "X-Test-Case") ?? ""] }
-        guard let server else { return client?.urlProtocol(self, didFailWithError: URLError(.badURL)) ?? () }
+        server = Self.queue.sync { Self.fixture }
+        guard let server else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
         server.start(self)
     }
     override func stopLoading() { server?.stop(self) }

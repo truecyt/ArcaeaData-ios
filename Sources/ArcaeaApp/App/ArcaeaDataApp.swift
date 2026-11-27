@@ -13,7 +13,7 @@ struct ArcaeaDataApp: App {
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
                 .tint(Ink.color(Ink.primary))
-                .task { @MainActor in store.load() }
+                .task { await store.load() }
         }
     }
 }
