@@ -125,10 +125,10 @@ final class OcrImageNormalizerTests: XCTestCase {
         let nested = directory.appendingPathComponent("nested", isDirectory: true)
         for file in [expired, boundary, fresh] { try Data([1]).write(to: file) }
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-86_401)], atPath: expired.path)
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-86_400)], atPath: boundary.path)
-        try FileManager.default.setAttributes([.modificationDate: now], atPath: fresh.path)
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-86_401)], atPath: nested.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-86_401)], ofItemAtPath: expired.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-86_400)], ofItemAtPath: boundary.path)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: fresh.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-86_401)], ofItemAtPath: nested.path)
 
         _ = try OcrImageNormalizer().importImage(
             data: imageData(width: 40, height: 20), suggestedName: "result.jpg", cacheDir: directory, now: now

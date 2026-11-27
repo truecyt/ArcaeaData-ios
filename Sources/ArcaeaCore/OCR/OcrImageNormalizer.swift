@@ -87,7 +87,7 @@ public struct OcrImageNormalizer: Sendable {
         let file = cacheDir.appendingPathComponent("\(UUID().uuidString)-\(filename)", isDirectory: false)
         do {
             try output.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.modificationDate: now], atPath: file.path)
+            try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
         } catch {
             try? FileManager.default.removeItem(at: file)
             throw error
