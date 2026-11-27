@@ -19,7 +19,7 @@ struct CatalogDataSheet: View {
                     case let .failed(message):
                         Text(message).foregroundStyle(Ink.color(Ink.dangerText))
                     }
-                    LabeledContent("上次检查", value: store.lastCatalogCheck?.formatted(date: .abbreviated, time: .shortened) ?? "尚未检查")
+                    LabeledContent("上次成功检查", value: store.lastCatalogCheck?.formatted(date: .abbreviated, time: .shortened) ?? "无成功记录")
                     Button("检查曲库更新") { Task { await store.checkCatalogUpdate() } }
                         .disabled(store.isCheckingCatalog || store.catalogState == .loading)
                     if store.isCheckingCatalog { ProgressView("正在检查…") }

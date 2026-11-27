@@ -33,6 +33,10 @@ public actor CatalogSync {
                                  activeManifest: active?.manifest)
     }
 
+    public func lastSuccessfulCheck() -> Date? {
+        readReceipt()?.date
+    }
+
     public func sync(manual: Bool) async -> CatalogSyncOutcome {
         // Actor isolation releases at network awaits. Queue the whole transaction, including manual retries.
         let root = packages.root

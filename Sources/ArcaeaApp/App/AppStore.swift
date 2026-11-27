@@ -139,9 +139,9 @@ final class AppStore: ObservableObject {
         checkingManually = manual
         if manual { catalogUpdateMessage = nil }
         catalogCheckTask = Task {
-            if lastCatalogCheck == nil { lastCatalogCheck = await catalogSync.status().lastCheckedAt }
+            if lastCatalogCheck == nil { lastCatalogCheck = await catalogSync.lastSuccessfulCheck() }
             let result = await catalogSync.sync(manual: manual)
-            lastCatalogCheck = Date()
+            lastCatalogCheck = await catalogSync.lastSuccessfulCheck()
             switch result {
             case .notModified, .upToDate:
                 if manual { catalogUpdateMessage = "曲库已是最新版本。" }
