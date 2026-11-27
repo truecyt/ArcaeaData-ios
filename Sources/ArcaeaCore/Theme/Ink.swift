@@ -11,3 +11,17 @@ public enum Ink {
     public static let overlayCanvas: UInt32 = 0x0B0E19
     public static let zoomPillBg: UInt32 = 0xD91A2034
 }
+
+public enum JudgmentColors {
+    public static let pure: UInt32 = 0xD8B6FF
+    public static let far: UInt32 = 0xFFCE91
+    public static let lost: UInt32 = 0xFFA5BE
+}
+
+public enum RegionColors {
+    public static let title: UInt32 = 0x84D7F4
+    public static let level: UInt32 = 0xC7AFFF
+    public static let score: UInt32 = 0xFFD57A
+    public static let far = JudgmentColors.far
+    public static let lost = JudgmentColors.lost
+}
