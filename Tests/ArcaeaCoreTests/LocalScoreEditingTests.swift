@@ -65,15 +65,17 @@ final class LocalScoreEditingTests: XCTestCase {
     }
 
     @MainActor
-    func testSingleChartMutationUpdatesSharedBestAndPersistsItsSibling() throws {
+    func testSingleChartMutationUpdatesSharedBestAndPersistsItsSibling() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
         let scoresURL = base.appendingPathComponent("scores.db")
-        let store = AppStore(
-            catalogRepository: CatalogRepository(baselineDatabaseURL: base.appendingPathComponent("catalog.db")),
-            scoresDatabaseURL: scoresURL
-        )
-        store.load()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OfflineCatalogProtocol.self]
+        let store = AppStore(catalogRepository: CatalogRepository(baselineDatabaseURL: base.appendingPathComponent("catalog.db"),
+                                                                   syncRoot: base),
+                             scoresDatabaseURL: scoresURL, catalogSync: CatalogSync(syncRoot: base, sessionConfiguration: config))
+        await store.load()
+        await store.catalogCheckTask?.value
 
         let song = try XCTUnwrap(store.snapshot.songs.first { $0.charts.count >= 2 })
         let first = song.charts[0]
@@ -91,4 +93,11 @@ final class LocalScoreEditingTests: XCTestCase {
         XCTAssertEqual(persisted, store.scores)
         XCTAssertEqual(persisted[second.id]?.cleared, false)
     }
+}
+
+private final class OfflineCatalogProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
 }

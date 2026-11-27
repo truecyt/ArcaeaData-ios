@@ -1,4 +1,5 @@
 import ArcaeaCore
+@testable import ArcaeaData
 import CryptoKit
 import Foundation
 import XCTest
@@ -52,6 +53,37 @@ final class CatalogSyncTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: firstCover.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: secondCover.path))
         XCTAssertTrue(try repository.loadSnapshot().covers.url(for: 42)?.hasSuffix("/third.webp") == true)
+    }
+
+    @MainActor
+    func testStoreDefersActivationUntilOCRFinishesAndKeepsSilentFailureQuiet() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CatalogProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let store = AppStore(catalogRepository: repository, scoresDatabaseURL: root.appendingPathComponent("scores.db"),
+                             coverCache: CoverImageCache(cacheDirectory: root.appendingPathComponent("covers"), session: session),
+                             catalogSync: sync)
+        await store.load()
+        await store.catalogCheckTask?.value
+        XCTAssertEqual(store.catalogState, .ready)
+        XCTAssertFalse(store.snapshot.synced)
+        XCTAssertNil(store.catalogUpdateMessage)
+        XCTAssertEqual(CatalogProtocol.server.paths, ["manifest.json"])
+        await store.checkCatalogUpdate()
+        XCTAssertTrue(store.catalogUpdateMessage?.contains("404") == true)
+        let oldVersion = store.snapshot.version
+        store.isInOcrFlow = true
+        try package.serve()
+        await store.checkCatalogUpdate()
+        XCTAssertEqual(try repository.loadSnapshot().version, "v1")
+        XCTAssertEqual(store.snapshot.version, oldVersion)
+        XCTAssertFalse(store.snapshot.synced)
+        store.isInOcrFlow = false
+        XCTAssertEqual(store.snapshot.version, "v1")
+        XCTAssertTrue(store.snapshot.synced)
+        XCTAssertEqual(store.snapshot.covers.baseUrl, "https://covers.truecyt.top/test-covers/")
+        XCTAssertNotNil(store.lastCatalogCheck)
     }
 
     func testRepairingCurrentGenerationPreservesPreviousGenerationBlobs() async throws {
