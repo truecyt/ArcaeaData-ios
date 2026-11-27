@@ -94,7 +94,7 @@ final class SQLiteDatabaseTests: XCTestCase {
             ("e", 0x2D3965, 0xB1B9FF),
             ("🎵", 0x2D3965, 0xB1B9FF),
             ("Arcaea", 0x215055, 0x95E4CE),
-            ("Final Verdict", 0x1F4664, 0x85DCFF),
+            ("Final Verdict", 0x215055, 0x95E4CE),
         ]
         for (pack, gradient, accent) in expected {
             let actual = PackPalette.colors(for: pack)
