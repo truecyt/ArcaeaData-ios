@@ -73,6 +73,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.chartarchive.arcaea
         GENERATE_INFOPLIST_FILE: NO
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Sources/ArcaeaApp/ArcaeaDataSimulator.entitlements
 
   ArcaeaShareExtension:
     type: app-extension

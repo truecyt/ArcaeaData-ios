@@ -325,7 +325,9 @@ final class CloudScoresAndApiTests: XCTestCase {
 
     func testCloudApiTimesOutReadInactivityAfterTwelveSeconds() async throws {
         let started = Date()
-        CloudMockURLProtocol.server.install { _ in CloudReply(200, finishes: false) }
+        CloudMockURLProtocol.server.install { _ in
+            CloudReply(200, data: Data("{".utf8), headers: ["Content-Type": "application/json"], finishes: false)
+        }
         do {
             _ = try await makeAPI().fetchBest(session: makeSession(), catalog: makeCatalog())
             XCTFail("Expected read inactivity timeout")
