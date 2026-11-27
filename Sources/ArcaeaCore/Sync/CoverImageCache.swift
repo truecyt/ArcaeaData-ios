@@ -48,13 +48,15 @@ public actor CoverImageCache {
         CoverImageCache(cacheDirectory: cacheDirectory, session: session, coversBaseUrl: baseUrl)
     }
 
-    public func retire() {
+    public func retire() async {
         retired = true
-        for flight in inFlight.values {
-            flight.task.cancel()
+        let flights = inFlight
+        inFlight.removeAll()
+        for flight in flights.values { flight.task.cancel() }
+        for flight in flights.values {
+            await flight.task.value
             for waiter in flight.waiters.values { waiter.resume(returning: .cancelled) }
         }
-        inFlight.removeAll()
     }
 
     public func cachedCGImage(for urlString: String) -> CGImage? {
@@ -135,12 +137,13 @@ public actor CoverImageCache {
         }
     }
 
-    private func cancelWaiter(_ id: UUID, for key: String) {
+    private func cancelWaiter(_ id: UUID, for key: String) async {
         guard let waiter = inFlight[key]?.waiters.removeValue(forKey: id) else { return }
-        waiter.resume(returning: .cancelled)
-        if inFlight[key]?.waiters.isEmpty == true {
-            inFlight.removeValue(forKey: key)?.task.cancel()
+        if inFlight[key]?.waiters.isEmpty == true, let flight = inFlight.removeValue(forKey: key) {
+            flight.task.cancel()
+            await flight.task.value
         }
+        waiter.resume(returning: .cancelled)
     }
 
     public func diskFileURL(for urlString: String) -> URL {

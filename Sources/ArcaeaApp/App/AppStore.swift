@@ -20,6 +20,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var isCheckingCatalog = false
     @Published private(set) var precacheProgress: PrecacheProgress?
     @Published private(set) var isPrecaching = false
+    @Published private(set) var isCancellingPrecache = false
     var isInOcrFlow = false {
         didSet {
             if !isInOcrFlow, let pendingSnapshot {
@@ -41,6 +42,7 @@ final class AppStore: ObservableObject {
     private var pendingSnapshot: CatalogSnapshot?
     private var precacheTask: Task<Void, Never>?
     private var precacheID: UUID?
+    private var retiringCache: Task<Void, Never>?
 
     init(
         catalogRepository: CatalogRepository = CatalogRepository(),
@@ -106,20 +108,20 @@ final class AppStore: ObservableObject {
     }
 
     private func apply(_ next: CatalogSnapshot) {
-        let resumePrecache = precacheTask?.isCancelled == false
-        precacheTask?.cancel()
-        precacheTask = nil
+        cancelCoverPrecache()
         precacheID = nil
         precacheProgress = nil
-        isPrecaching = false
         if coverCache.coversBaseUrl != next.covers.baseUrl {
             let old = coverCache
             coverCache = old.scoped(to: next.covers.baseUrl)
-            Task { await old.retire() }
+            let previous = retiringCache
+            retiringCache = Task {
+                await old.retire()
+                await previous?.value
+            }
         }
         snapshot = next
         rebuildBest()
-        if resumePrecache { startCoverPrecache() }
     }
 
     func checkCatalogUpdate() async {
@@ -170,26 +172,32 @@ final class AppStore: ObservableObject {
         guard !isPrecaching, catalogState == .ready else { return }
         let urls = snapshot.covers.allUrls()
         let cache = coverCache
+        let retiring = retiringCache
         let id = UUID()
         precacheID = id
         precacheProgress = nil
         isPrecaching = true
         precacheTask = Task {
+            await retiring?.value
             let result = await cache.precache(urls: urls) { progress in
                 Task { @MainActor in
                     guard self.precacheID == id, progress.done >= (self.precacheProgress?.done ?? 0) else { return }
                     self.precacheProgress = progress
                 }
             }
-            guard precacheID == id else { return }
+            if precacheID == id { precacheProgress = result }
             precacheID = nil
-            precacheProgress = result
+            isCancellingPrecache = false
             isPrecaching = false
             precacheTask = nil
         }
     }
 
-    func cancelCoverPrecache() { precacheTask?.cancel() }
+    func cancelCoverPrecache() {
+        guard let precacheTask else { return }
+        isCancellingPrecache = true
+        precacheTask.cancel()
+    }
 
     func generateBest50Image() async throws -> URL {
         let icons = GradeIcon.images.compactMapValues(\.cgImage)

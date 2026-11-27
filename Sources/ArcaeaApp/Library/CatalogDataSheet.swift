@@ -28,7 +28,9 @@ struct CatalogDataSheet: View {
                 .listRowBackground(Ink.color(Ink.surface))
 
                 Section("离线曲绘") {
-                    if store.isPrecaching {
+                    if store.isCancellingPrecache {
+                        ProgressView("正在取消预缓存…")
+                    } else if store.isPrecaching {
                         Button("取消", role: .cancel, action: store.cancelCoverPrecache)
                     } else {
                         Button("预缓存全部曲绘", action: store.startCoverPrecache)
