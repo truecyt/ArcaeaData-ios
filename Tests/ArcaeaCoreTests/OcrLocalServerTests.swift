@@ -194,6 +194,60 @@ final class OcrLocalServerTests: XCTestCase {
         await fulfillment(of: [closed], timeout: 5)
     }
 
+    func testStopRejectsAConnectionPendingListenerDelivery() async throws {
+        let resourceEntered = expectation(description: "Resource handler holds the listener queue")
+        let stopped = expectation(description: "Resource handler stops the server before returning")
+        let resourceReleased = DispatchSemaphore(value: 0)
+        weak var serverToStop: OcrLocalServer?
+        let server = OcrLocalServer(bundle: .main, activeWebCatalog: {
+            resourceEntered.fulfill()
+            guard resourceReleased.wait(timeout: .now() + 5) == .success else {
+                XCTFail("Pending connection was not established before releasing the resource handler")
+                return nil
+            }
+            guard let serverToStop else {
+                XCTFail("Server was released before the resource handler could stop it")
+                return nil
+            }
+            serverToStop.stop()
+            stopped.fulfill()
+            return Data("{}".utf8)
+        }, activeJacketsFp: { nil })
+        serverToStop = server
+        defer {
+            resourceReleased.signal()
+            server.stop()
+        }
+        let port = try await server.start(inputImageData: input)
+        let requestFinished = expectation(description: "Blocked resource request finishes after stop")
+        let resourceRequest = Task {
+            defer { requestFinished.fulfill() }
+            _ = try? await request(port: port, path: "/ocr/web-catalog.json")
+        }
+        defer { resourceRequest.cancel() }
+        await fulfillment(of: [resourceEntered], timeout: 5)
+
+        let endpointPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let connection = NWConnection(host: "127.0.0.1", port: endpointPort, using: .tcp)
+        defer { connection.cancel() }
+        let ready = expectation(description: "Second client connects while listener delivery is blocked")
+        connection.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+        }
+        connection.start(queue: DispatchQueue(label: "OcrLocalServerTests.pendingClient"))
+        await fulfillment(of: [ready], timeout: 5)
+        connection.send(content: Data("GET /ocr/input HTTP/1.1\r\n".utf8), completion: .contentProcessed { _ in })
+        let closed = expectation(description: "Stop rejects the pending incomplete HTTP request")
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { _, _, complete, error in
+            XCTAssertTrue(complete || error != nil)
+            closed.fulfill()
+        }
+
+        resourceReleased.signal()
+
+        await fulfillment(of: [stopped, closed, requestFinished], timeout: 5)
+    }
+
     private func runningServer(input suppliedInput: Data? = nil,
                                activeWebCatalog: @escaping () -> Data? = { nil },
                                activeJacketsFp: @escaping () -> Data? = { nil }) async throws -> (OcrLocalServer, UInt16) {

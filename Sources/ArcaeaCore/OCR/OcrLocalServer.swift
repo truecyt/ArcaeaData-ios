@@ -162,7 +162,6 @@ public final class OcrLocalServer: @unchecked Sendable {
             startupTimeout?.cancel()
             startupTimeout = nil
             listener?.stateUpdateHandler = nil
-            listener?.newConnectionHandler = nil
             listener?.cancel()
             listener = nil
             for client in clients.values {
