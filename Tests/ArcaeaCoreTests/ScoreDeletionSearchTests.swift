@@ -27,7 +27,7 @@ final class ScoreDeletionSearchTests: XCTestCase {
         XCTAssertEqual(best.entries.count, 50)
         XCTAssertFalse(best.entries.contains { $0.id == outsideBest.id })
         XCTAssertEqual(ScoreDeletionSearch(songs: songs, scores: scores, query: "").matches.count, 51)
-        for query in ["  CAFE  ENCORE  ", "alternate pack", "beyond 10", "ＢＹＤ", "１００１"] {
+        for query in ["  CAFE  ENCORE  ", "alternate pack", "beyond 10", "ＢＹＤ", "１００１", "#1001"] {
             let result = ScoreDeletionSearch(songs: songs, scores: scores, query: query)
             XCTAssertEqual(result.matches.map(\.chart.id), [outsideBest.id], query)
             XCTAssertEqual(result.matches.first?.record, lowScore, query)
@@ -47,6 +47,7 @@ final class ScoreDeletionSearchTests: XCTestCase {
         XCTAssertEqual(unfiltered.unavailableIDs, [9999])
         XCTAssertTrue(filtered.matches.isEmpty)
         XCTAssertEqual(filtered.unavailableIDs, [9999])
+        XCTAssertEqual(ScoreDeletionSearch(songs: [], scores: scores, query: "#9999").unavailableIDs, [9999])
         XCTAssertTrue(ScoreDeletionSearch(songs: [], scores: scores, query: "BYD").unavailableIDs.isEmpty)
 
         let id = try XCTUnwrap(filtered.unavailableIDs.first)

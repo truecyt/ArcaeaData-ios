@@ -109,11 +109,12 @@ struct LocalBestView: View {
         }
         .bestListRow()
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
+            Button {
                 requestDeletion(entry)
             } label: {
                 Label("删除成绩", systemImage: "trash")
             }
+            .tint(.red)
         }
         .contextMenu {
             Button(role: .destructive) {

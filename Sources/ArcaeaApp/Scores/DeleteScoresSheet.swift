@@ -16,7 +16,7 @@ struct ScoreDeletionSearch {
 
     init(songs: [Song], scores: [Int: LocalScore], query: String) {
         let needle = Self.normalize(query)
-        let exactID = Int(needle)
+        let exactID = needle.first == "#" ? Int(needle.dropFirst()) : Int(needle)
         var unavailable = Set(scores.keys)
         matches = songs.flatMap { song in
             song.charts.compactMap { chart -> Match? in
