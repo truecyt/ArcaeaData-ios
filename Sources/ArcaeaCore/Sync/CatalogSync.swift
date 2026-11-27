@@ -23,7 +23,6 @@ public actor CatalogSync {
         configuration = sessionConfiguration.copy() as! URLSessionConfiguration
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 120
     }
 
@@ -54,7 +53,7 @@ public actor CatalogSync {
         let active = packages.readActive()
         let etag = manual ? nil : readReceipt()?.etag(for: active)
         let manifestURL = URL(string: CatalogOrigin.production)!.appendingPathComponent("manifest.json")
-        var request = URLRequest(url: manifestURL)
+        var request = URLRequest(url: manifestURL, timeoutInterval: 15)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue(etag, forHTTPHeaderField: "If-None-Match")
@@ -86,7 +85,8 @@ public actor CatalogSync {
             let file = packages.staging.appendingPathComponent(entry.sha256 + ".tmp")
             staged[entry.sha256] = file
             let url = manifestURL.deletingLastPathComponent().appendingPathComponent(entry.path)
-            _ = try await CatalogTransfer.fetch(URLRequest(url: url), configuration: configuration, entry: entry, file: file)
+            let blobRequest = URLRequest(url: url, timeoutInterval: 20)
+            _ = try await CatalogTransfer.fetch(blobRequest, configuration: configuration, entry: entry, file: file)
         }
         _ = try packages.readContents(of: manifest) { staged[$0.sha256] ?? packages.blob($0) }
         try packages.activate(manifest, raw: fetched.data, staged: staged, previous: active?.manifest)

@@ -100,7 +100,10 @@ struct CatalogPackageStore {
         try raw.write(to: activeFile, options: .atomic)
         // The root already excludes all descendants. Preserve the flag on each new manifest inode too.
         try? FilePaths.excludeFromBackup(activeFile)
-        let keep = Set((manifest.entries + (previous?.entries ?? [])).map(\.sha256))
+        // A repair can leave the preceding generation on disk without a readable active package.
+        // The next upgrade from a healthy generation can prune these blobs safely.
+        guard let previous else { return }
+        let keep = Set((manifest.entries + previous.entries).map(\.sha256))
         if let files = try? FileManager.default.contentsOfDirectory(at: blobs, includingPropertiesForKeys: nil) {
             for file in files where !keep.contains(file.lastPathComponent) {
                 try? FileManager.default.removeItem(at: file)
