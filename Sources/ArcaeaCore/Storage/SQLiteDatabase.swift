@@ -88,10 +88,12 @@ public final class SQLiteDatabase {
         sqlite3_close_v2(handle)
     }
 
+    /// Executes one SQL statement and discards any rows it returns.
     public func execute(_ sql: String, bindings: [SQLiteValue] = []) throws {
         try run(sql, bindings: bindings) { _ in }
     }
 
+    /// Maps rows returned by one SQL statement.
     public func query<T>(
         _ sql: String,
         bindings: [SQLiteValue] = [],

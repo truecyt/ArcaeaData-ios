@@ -47,7 +47,8 @@ final class SQLiteDatabaseTests: XCTestCase {
         try Data(repeating: 0xDB, count: 512).write(to: url)
         do {
             let db = try SQLiteDatabase(path: url.path, readOnly: true)
-            XCTAssertFalse(try db.quickCheck())
+            let passesCheck = try db.quickCheck()
+            XCTAssertFalse(passesCheck)
         } catch {
             XCTAssertTrue(error is SQLiteError)
         }
