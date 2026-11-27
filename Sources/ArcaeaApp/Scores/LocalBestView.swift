@@ -6,6 +6,7 @@ struct LocalBestView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var ocr: OcrFlowCoordinator
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @StateObject private var cloud = CloudStore()
     @State private var showsDeleteScores = false
     @State private var showsBest50 = false
     @State private var deletionPrompt: ScoreDeletionPrompt?
@@ -73,6 +74,13 @@ struct LocalBestView: View {
         .toolbarBackground(Ink.color(Ink.background), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                NavigationLink {
+                    CloudScoresView(cloud: cloud)
+                } label: {
+                    Text("网页成绩")
+                }
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 if isReady && !store.scores.isEmpty {
                     Button("删除成绩") { showsDeleteScores = true }
