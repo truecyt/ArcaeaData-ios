@@ -1,0 +1,17 @@
+# Xcode / SwiftPM build artifacts
+*.xcodeproj
+build/
+.build/
+DerivedData/
+*.xcuserdata/
+
+# macOS / OS junk
+.DS_Store
+
+# Archives, packages & local runtime databases
+*.zip
+*.ipa
+scores.db*
+
+# Local tooling / agent state
+.superpowers/

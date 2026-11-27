@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.db binary
+*.gz binary
+*.png binary
+*.webp binary
+*.ipa binary
+
+Resources/OCR/* binary
