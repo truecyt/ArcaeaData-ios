@@ -59,19 +59,23 @@ public actor CoverImageCache {
 
     public func cachedCGImage(for urlString: String) -> CGImage? {
         if let image = memory.object(forKey: urlString as NSString) { return image }
-        return diskImage(for: urlString)
-    }
-
-    private func diskImage(for urlString: String) -> CGImage? {
-        guard let data = try? Data(contentsOf: diskFileURL(for: urlString)),
-              let image = Self.decode(data) else { return nil }
+        guard let image = diskImage(for: urlString) else { return nil }
         memory.setObject(image, forKey: urlString as NSString)
         return image
     }
 
+    private func diskImage(for urlString: String) -> CGImage? {
+        guard let data = try? Data(contentsOf: diskFileURL(for: urlString), options: .mappedIfSafe) else { return nil }
+        return Self.decode(data)
+    }
+
     public func loadCGImage(for urlString: String) async -> CGImage? {
         switch await fetch(urlString, requireDisk: false) {
-        case let .cached(image), let .fetched(image, _): return image
+        case let .cached(image): return image
+        case let .fetched(image, _):
+            guard !Task.isCancelled else { return nil }
+            memory.setObject(image, forKey: urlString as NSString)
+            return image
         case .failed, .cancelled: return nil
         }
     }
@@ -156,7 +160,6 @@ public actor CoverImageCache {
               !Task.isCancelled, !retired, let data = try? Data(contentsOf: file, options: .mappedIfSafe),
               let image = Self.decode(data) else { return .failed }
 
-        memory.setObject(image, forKey: cacheKey as NSString)
         do {
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
             try? FilePaths.excludeFromBackup(cacheDirectory)
