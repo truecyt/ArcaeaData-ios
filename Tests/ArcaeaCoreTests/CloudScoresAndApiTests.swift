@@ -1,0 +1,505 @@
+import ArcaeaCore
+import CryptoKit
+import Foundation
+import Security
+import XCTest
+
+final class CloudScoresAndApiTests: XCTestCase {
+    private let profileID = String(repeating: "a", count: 32)
+    private let token = String(repeating: "b", count: 43)
+    private let key = String(repeating: "A", count: 43)
+
+    override func tearDown() {
+        CloudMockURLProtocol.server.install { _ in CloudReply(500) }
+        super.tearDown()
+    }
+
+    func testPairingParseHandlesCodeAndQrJsonAndRejectsLoopback() throws {
+        let code = try CloudPairing.parse(text: "  abcd-efghjk  ", key: "")
+        XCTAssertEqual(code.api, "https://truecyt.top/__site/arcaea/v1")
+        XCTAssertEqual(code.code, "ABCDEFGHJK")
+        XCTAssertNil(code.key)
+        let qr = #"{"v":1,"api":"https://truecyt.top/__site/arcaea/v1","mode":"e2ee","code":"abcd-efghjk","key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#
+        XCTAssertEqual(try CloudPairing.parse(text: qr, key: "").key, key)
+        XCTAssertEqual(try CloudPairing.parse(text: qr, key: token).key, token)
+        for origin in ["http://127.0.0.1:4173/__site/arcaea/v1", "https://truecyt.top/__site/arcaea/v1/",
+                       "https://truecyt.top.evil.test/__site/arcaea/v1", "https://truecyt.top/__site/arcaea/v1?x=1"] {
+            XCTAssertFalse(CloudOrigin.isAllowed(origin))
+            XCTAssertThrowsError(try CloudPairing.parse(text: qr.replacingOccurrences(of: CloudOrigin.production, with: origin), key: ""))
+        }
+        for invalid in ["I", "L", "O", "U"] {
+            XCTAssertThrowsError(try CloudPairing.parse(text: "ABCDEFGHJ" + invalid, key: ""))
+        }
+        XCTAssertThrowsError(try CloudPairing.parse(text: qr.replacingOccurrences(of: "\"v\":1", with: "\"v\":2"), key: ""))
+        XCTAssertThrowsError(try CloudPairing.parse(text: "abcd-efghjk", key: "bad-key"))
+    }
+
+    func testCloudSessionDecodingValidatesKeychainPayloads() throws {
+        let session = try makeSession(mode: .e2ee)
+        let data = try JSONEncoder().encode(session)
+        XCTAssertEqual(try JSONDecoder().decode(CloudSession.self, from: data), session)
+        let valid: [String: Any] = ["api": CloudOrigin.production, "profileId": profileID, "token": token,
+                                    "mode": "e2ee", "key": key]
+        for change in [["api": "http://127.0.0.1:4173/__site/arcaea/v1"], ["profileId": "../other"],
+                       ["profileId": String(repeating: "A", count: 32)], ["token": "invalid"],
+                       ["mode": "unknown"], ["key": "invalid"], ["mode": "standard"]] {
+            let invalid = valid.merging(change) { _, new in new }
+            XCTAssertThrowsError(try JSONDecoder().decode(CloudSession.self, from: JSONSerialization.data(withJSONObject: invalid)))
+        }
+    }
+
+    func testCloudScoresMergesMaxRecordAppliesOverridesAndNullDeletes() throws {
+        var charts: [String: CloudChart] = [:]
+        var records: [CloudRecord] = []
+        for index in 0..<52 {
+            let id = String(format: "chart-%02d", index)
+            charts[id] = chart(id, sequence: index / 2)
+            records.append(CloudRecord(chartId: id, score: 9_800_000))
+        }
+        records.append(CloudRecord(chartId: "chart-00", score: 9_900_000))
+        records.append(CloudRecord(chartId: nil, score: 9_900_000))
+        records.append(CloudRecord(chartId: "unknown", score: 9_900_000))
+        charts["no-constant"] = chart("no-constant", constant: nil)
+        charts["invalid-score"] = chart("invalid-score")
+        charts["negative"] = chart("negative")
+        charts["no-notes"] = chart("no-notes", notes: nil)
+        records.append(CloudRecord(chartId: "no-constant", score: 9_900_000))
+        records.append(CloudRecord(chartId: "invalid-score", score: 10_000_101))
+        records.append(CloudRecord(chartId: "negative", score: -1))
+        records.append(CloudRecord(chartId: "no-notes", score: 10_000_001))
+        var overrides: [String: CloudManual?] = ["chart-00": CloudManual(score: 9_500_000, cleared: nil)]
+        overrides.updateValue(nil, forKey: "chart-01")
+        let best = CloudScores.calculate(charts: charts, records: records, overrides: overrides)
+        XCTAssertEqual(best.entries.count, 50)
+        XCTAssertEqual(best.entries.first?.chartId, "no-notes")
+        XCTAssertEqual(best.entries.first?.rating, 12.2)
+        XCTAssertEqual(Array(best.entries.dropFirst().prefix(3)).map(\.chartId), ["chart-02", "chart-03", "chart-04"])
+        XCTAssertFalse(best.entries.contains { $0.chartId == "chart-01" || $0.chartId == "chart-00" })
+        XCTAssertEqual(best.calculated, 52)
+        XCTAssertEqual(best.unavailable, 3)
+        XCTAssertEqual(best.unmatched, 2)
+        XCTAssertEqual(try XCTUnwrap(best.potential), 11.233333333333333, accuracy: 0.000000001)
+        XCTAssertTrue(best.estimated)
+        let overridden = CloudScores.calculate(charts: charts, records: [CloudRecord(chartId: "chart-00", score: 10_000_000)],
+                                               overrides: ["chart-00": CloudManual(score: 9_500_000, cleared: nil)])
+        XCTAssertEqual(overridden.entries.first?.score, 9_500_000)
+        XCTAssertEqual(overridden.entries.first?.rating, 10)
+        XCTAssertEqual(overridden.entries.first?.estimated, true)
+        let empty = CloudScores.calculate(charts: charts, records: [], overrides: [:])
+        XCTAssertNil(empty.potential)
+        XCTAssertTrue(empty.estimated)
+    }
+
+    func testCloudCatalogReadsWebCatalogAndRejectsMalformedValues() throws {
+        let catalog = try makeCatalog()
+        XCTAssertEqual(catalog.version, "test-v1")
+        XCTAssertEqual(catalog.charts["chart-a"]?.title, "Test Song")
+        XCTAssertEqual(catalog.charts["chart-a"]?.sequence, 1)
+        XCTAssertEqual(catalog.charts["chart-b"]?.notes, nil)
+        XCTAssertThrowsError(try CloudCatalog.read(data: Data(#"{"version":"v1","songs":[{}]}"#.utf8)))
+        let bundledURL = try XCTUnwrap(Bundle.main.url(forResource: "web-catalog", withExtension: "json", subdirectory: "Catalog"))
+        let bundled = try CloudCatalog.read(data: Data(contentsOf: bundledURL))
+        XCTAssertFalse(bundled.charts.isEmpty)
+        XCTAssertEqual(bundled.charts["c-f211988d2d070809"]?.title, "Sayonara Hatsukoi")
+        XCTAssertEqual(bundled.charts["c-f211988d2d070809"]?.notes, 666)
+    }
+
+    func testCloudScoresTracksEstimatedRecordsOutsideTop50AndUnknownOverrides() {
+        var charts: [String: CloudChart] = [:]
+        var records: [CloudRecord] = []
+        for index in 0..<50 {
+            let id = "chart-\(index)"
+            charts[id] = chart(id)
+            records.append(CloudRecord(chartId: id, score: 10_000_000))
+        }
+        let complete = CloudScores.calculate(charts: charts, records: records, overrides: [:])
+        XCTAssertFalse(complete.estimated)
+        XCTAssertEqual(complete.potential ?? 0, 12.2, accuracy: 0.000000001)
+        charts["lower"] = chart("lower")
+        let estimated = CloudScores.calculate(charts: charts, records: records,
+                                              overrides: ["lower": CloudManual(score: 9_500_000, cleared: nil)])
+        XCTAssertEqual(estimated.calculated, 51)
+        XCTAssertFalse(estimated.entries.contains(where: \.estimated))
+        XCTAssertTrue(estimated.estimated)
+        let unknown = CloudScores.calculate(charts: charts, records: [],
+                                            overrides: ["absent": CloudManual(score: 9_500_000, cleared: false),
+                                                        "lower": CloudManual(score: 9_500_000, cleared: false)])
+        XCTAssertEqual(unknown.unavailable, 1)
+        XCTAssertEqual(unknown.unmatched, 0)
+        XCTAssertEqual(unknown.entries.first?.rating, 10)
+        XCTAssertEqual(unknown.entries.first?.estimated, false)
+    }
+
+    func testKeychainStoreSavesReplacesLoadsAndDeletesSession() throws {
+        let store = KeychainStore()
+        let service = "dev.chartarchive.arcaea.cloud.tests." + UUID().uuidString
+        let account = "session"
+        defer { try? store.delete(service: service, account: account) }
+        XCTAssertNil(try store.load(service: service, account: account))
+        let original = try JSONEncoder().encode(makeSession(mode: .e2ee))
+        try store.save(data: original, service: service, account: account)
+        XCTAssertEqual(try store.load(service: service, account: account), original)
+        let updated = try JSONEncoder().encode(makeSession())
+        try store.save(data: updated, service: service, account: account)
+        XCTAssertEqual(try store.load(service: service, account: account), updated)
+        var attributes: CFTypeRef?
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                     kSecAttrAccount as String: account, kSecReturnAttributes as String: true]
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &attributes), errSecSuccess)
+        let result = attributes as? [String: Any]
+        XCTAssertEqual(result?[kSecAttrAccessible as String] as? String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        try store.delete(service: service, account: account)
+        XCTAssertNil(try store.load(service: service, account: account))
+        XCTAssertNoThrow(try store.delete(service: service, account: account))
+    }
+
+    func testCloudApiRedeemStandardE2eeAndErrorMappings() async throws {
+        let api = makeAPI()
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.url?.absoluteString, CloudOrigin.production + "/pairings/redeem")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let body = try? JSONSerialization.jsonObject(with: self.body(of: request)) as? [String: String]
+            XCTAssertEqual(body, ["code": "ABCDEFGHJK", "name": "Arcaea iOS"])
+            return CloudReply(200, json: ["profileId": self.profileID, "token": self.token])
+        }
+        let paired = try await api.pair(CloudPairing.parse(text: "abcd-efghjk", key: ""))
+        XCTAssertEqual(paired.mode, .standard)
+        XCTAssertNil(paired.key)
+        CloudMockURLProtocol.server.install { _ in
+            CloudReply(200, json: ["profileId": self.profileID, "token": self.token, "mode": "e2ee"])
+        }
+        let privateSession = try await api.pair(CloudPairing.parse(text: "abcd-efghjk", key: key))
+        XCTAssertEqual(privateSession.key, key)
+        let catalog = try makeCatalog()
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.url?.absoluteString, CloudOrigin.production + "/profiles/" + self.profileID + "/b50")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.token)
+            XCTAssertEqual(request.httpMethod, "GET")
+            return CloudReply(200, json: ["revision": 12, "catalogVersion": "server-v2", "b50": [
+                "entries": [["chartId": "chart-a", "score": 9_900_000, "rating": 11.7, "estimated": false]],
+                "potential": 0.39, "calculated": 1, "unavailable": 0, "unmatched": 0, "estimated": true]])
+        }
+        let standard = try await api.fetchBest(session: paired, catalog: catalog)
+        XCTAssertEqual(standard.catalogVersion, "server-v2")
+        XCTAssertEqual(standard.best.entries.first?.rating, 11.7)
+        XCTAssertEqual(standard.best.potential, 0.39)
+        CloudMockURLProtocol.server.install { _ in
+            CloudReply(200, json: ["revision": 0, "catalogVersion": "server-v2", "b50": [
+                "entries": [], "potential": NSNull(), "calculated": 0, "unavailable": 0, "unmatched": 0, "estimated": true]])
+        }
+        let initial = try await api.fetchBest(session: paired, catalog: catalog)
+        XCTAssertEqual(initial.revision, 0)
+        XCTAssertNil(initial.best.potential)
+        let snapshot = Data(#"{"schemaVersion":1,"records":[{"chartId":"chart-a","score":9900000},{"chartId":"chart-b","score":10000000}],"overrides":{"chart-a":null,"chart-b":{"score":9500000,"cleared":null}}}"#.utf8)
+        let encrypted = try encrypt(snapshot)
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.url?.absoluteString, CloudOrigin.production + "/profiles/" + self.profileID + "/scores")
+            return CloudReply(200, json: ["mode": "e2ee", "revision": 12, "encrypted": encrypted])
+        }
+        let privateBest = try await api.fetchBest(session: makeSession(mode: .e2ee), catalog: catalog)
+        XCTAssertEqual(privateBest.revision, 12)
+        XCTAssertEqual(privateBest.catalogVersion, "test-v1")
+        XCTAssertEqual(privateBest.best.entries.map(\.chartId), ["chart-b"])
+        XCTAssertEqual(privateBest.best.entries.first?.score, 9_500_000)
+        XCTAssertEqual(privateBest.best.entries.first?.rating, 10)
+        XCTAssertEqual(privateBest.best.entries.first?.estimated, true)
+        let errors: [(Int, [String: Any], [String: String], Bool, String)] = [
+            (401, ["error": "请先登录后重试"], [:], true, "网站入口目前要求登录，暂时无法从 App 访问。"),
+            (401, ["error": "expired"], [:], false, "设备授权已失效，请重新配对。"),
+            (404, [:], [:], false, "找不到该成绩档案。"),
+            (409, [:], [:], false, "服务端无法为该档案返回 Best 50。"),
+            (429, [:], ["Retry-After": "7"], false, "请求过多，请在 7 秒后重试。")]
+        for (status, json, headers, loginRequired, message) in errors {
+            CloudMockURLProtocol.server.install { _ in CloudReply(status, json: json, headers: headers) }
+            do {
+                _ = try await api.fetchBest(session: paired, catalog: catalog)
+                XCTFail("Expected HTTP \(status)")
+            } catch let error as CloudHttpError {
+                XCTAssertEqual(error.status, status)
+                XCTAssertEqual(error.loginRequired, loginRequired)
+                XCTAssertEqual(error.authorizationExpired, status == 401 && !loginRequired)
+                XCTAssertEqual(error.localizedDescription, message)
+                XCTAssertEqual(error.retryAfter, status == 429 ? 7 : nil)
+            }
+        }
+        for (status, message) in [(401, "网站拒绝了配对请求（401）。"), (404, "配对码无效、已使用或已过期。"),
+                                  (403, "网站拒绝了此请求（403）。")] {
+            CloudMockURLProtocol.server.install { _ in CloudReply(status) }
+            do {
+                _ = try await api.pair(CloudPairing.parse(text: "abcd-efghjk", key: ""))
+                XCTFail("Expected pairing HTTP \(status)")
+            } catch let error as CloudHttpError {
+                XCTAssertEqual(error.localizedDescription, message)
+            }
+        }
+        for callback in [false, true] {
+            CloudMockURLProtocol.server.install { _ in
+                CloudReply(302, headers: ["Location": "https://example.org/"], redirects: callback)
+            }
+            do {
+                _ = try await api.fetchBest(session: paired, catalog: catalog)
+                XCTFail("Expected redirect rejection")
+            } catch let error as CloudError {
+                XCTAssertEqual(error, .redirectRejected)
+            }
+            XCTAssertEqual(CloudMockURLProtocol.server.requests.count, 1)
+        }
+    }
+
+    func testCloudApiCancellationStopsAnUnfinishedResponse() async throws {
+        let started = expectation(description: "Cloud request started")
+        let stopped = expectation(description: "Cloud request cancelled")
+        CloudMockURLProtocol.server.install { _ in
+            started.fulfill()
+            return CloudReply(200, finishes: false)
+        }
+        CloudMockURLProtocol.server.observeStops { stopped.fulfill() }
+        let api = makeAPI()
+        let session = try makeSession()
+        let catalog = try makeCatalog()
+        let fetch = Task { try await api.fetchBest(session: session, catalog: catalog) }
+        await fulfillment(of: [started], timeout: 3)
+        fetch.cancel()
+        do {
+            _ = try await fetch.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        }
+        await fulfillment(of: [stopped], timeout: 3)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await api.fetchBest(session: session, catalog: catalog)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected cancellation before transfer")
+        } catch is CancellationError {
+        }
+        XCTAssertEqual(CloudMockURLProtocol.server.requests.count, 1)
+    }
+
+    func testCloudApiRejectsMissingKeyUnsupportedEncryptionAndSnapshotSchema() async throws {
+        let api = makeAPI()
+        let catalog = try makeCatalog()
+        let noKey = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .e2ee, key: nil)
+        CloudMockURLProtocol.server.install { _ in CloudReply(500) }
+        do {
+            _ = try await api.fetchBest(session: noKey, catalog: catalog)
+            XCTFail("Expected missing key rejection")
+        } catch let error as CloudError {
+            XCTAssertEqual(error, .missingKey)
+        }
+        XCTAssertTrue(CloudMockURLProtocol.server.requests.isEmpty)
+        let valid = try encrypt(Data(#"{"schemaVersion":1,"records":[],"overrides":{}}"#.utf8))
+        var wrongVersion = valid
+        wrongVersion["v"] = 2
+        var wrongAlgorithm = valid
+        wrongAlgorithm["alg"] = "AES-128-GCM"
+        let wrongSchema = try encrypt(Data(#"{"schemaVersion":2,"records":[],"overrides":{}}"#.utf8))
+        for encrypted in [wrongVersion, wrongAlgorithm, wrongSchema] {
+            CloudMockURLProtocol.server.install { _ in
+                CloudReply(200, json: ["mode": "e2ee", "revision": 12, "encrypted": encrypted])
+            }
+            do {
+                _ = try await api.fetchBest(session: makeSession(mode: .e2ee), catalog: catalog)
+                XCTFail("Expected encrypted payload rejection")
+            } catch let error as CloudError {
+                XCTAssertEqual(error, .invalidEncryptedPayload)
+            }
+        }
+    }
+
+    func testCloudApiTimesOutResponseStartupWithinEightSeconds() async throws {
+        let started = Date()
+        CloudMockURLProtocol.server.install { _ in CloudReply(200, sendsResponse: false, finishes: false) }
+        do {
+            _ = try await makeAPI().fetchBest(session: makeSession(), catalog: makeCatalog())
+            XCTFail("Expected startup timeout")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 7.5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 11.5)
+    }
+
+    func testCloudApiTimesOutReadInactivityAfterTwelveSeconds() async throws {
+        let started = Date()
+        CloudMockURLProtocol.server.install { _ in CloudReply(200, finishes: false) }
+        do {
+            _ = try await makeAPI().fetchBest(session: makeSession(), catalog: makeCatalog())
+            XCTFail("Expected read inactivity timeout")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 11.5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 16)
+    }
+
+    func testCloudApiBoundsStreamedResponseAndRejectsInvalidSessionResponse() async throws {
+        let api = makeAPI()
+        let catalog = try makeCatalog()
+        CloudMockURLProtocol.server.install { _ in CloudReply(200, data: Data(repeating: 32, count: 12 * 1024 * 1024 + 1)) }
+        do {
+            _ = try await api.fetchBest(session: makeSession(), catalog: catalog)
+            XCTFail("Expected response size rejection")
+        } catch let error as CloudError {
+            XCTAssertEqual(error, .responseTooLarge)
+        }
+        CloudMockURLProtocol.server.install { _ in
+            CloudReply(200, headers: ["Content-Length": String(12 * 1024 * 1024 + 1)])
+        }
+        do {
+            _ = try await api.fetchBest(session: makeSession(), catalog: catalog)
+            XCTFail("Expected declared response size rejection")
+        } catch let error as CloudError {
+            XCTAssertEqual(error, .responseTooLarge)
+        }
+        CloudMockURLProtocol.server.install { _ in CloudReply(200, json: ["profileId": "../bad", "token": self.token]) }
+        do {
+            _ = try await api.pair(CloudPairing.parse(text: "abcd-efghjk", key: ""))
+            XCTFail("Expected invalid session rejection")
+        } catch let error as CloudError {
+            XCTAssertEqual(error, .invalidSession)
+        }
+    }
+
+    private func makeAPI() -> CloudApi {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CloudMockURLProtocol.self]
+        return CloudApi(sessionConfiguration: configuration)
+    }
+
+    private func makeSession(mode: CloudMode = .standard) throws -> CloudSession {
+        try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token,
+                         mode: mode, key: mode == .e2ee ? key : nil)
+    }
+
+    private func chart(_ id: String, constant: Double? = 10, notes: Int? = 100, sequence: Int? = nil) -> CloudChart {
+        CloudChart(id: id, title: "Test", pack: "Pack", difficulty: "FTR", constant: constant, notes: notes, sequence: sequence)
+    }
+
+    private func makeCatalog() throws -> CloudCatalog {
+        try CloudCatalog.read(data: Data(#"{"version":"test-v1","songs":[{"title":"Test Song","pack":"Pack","charts":[{"id":"chart-a","difficulty":"FTR","constant":10,"notes":100,"sequence":1},{"id":"chart-b","difficulty":"BYD","constant":10,"notes":null,"sequence":null}]}]}"#.utf8))
+    }
+
+    private func encrypt(_ plaintext: Data) throws -> [String: Any] {
+        let iv = Data(repeating: 1, count: 12)
+        let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: Data(repeating: 0, count: 32)),
+                                      nonce: AES.GCM.Nonce(data: iv),
+                                      authenticating: Data("truecyt-arcaea-e2ee:v1:scores:r12".utf8))
+        return ["v": 1, "alg": "AES-256-GCM", "iv": base64URL(iv), "ciphertext": base64URL(sealed.ciphertext + sealed.tag)]
+    }
+
+    private func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    private func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        return data
+    }
+}
+
+private struct CloudReply {
+    let status: Int
+    let data: Data
+    let headers: [String: String]
+    let finishes: Bool
+    let redirects: Bool
+    let sendsResponse: Bool
+
+    init(_ status: Int, data: Data = Data(), headers: [String: String] = [:], sendsResponse: Bool = true,
+         finishes: Bool = true, redirects: Bool = false) {
+        self.status = status
+        self.data = data
+        self.headers = headers
+        self.finishes = finishes
+        self.redirects = redirects
+        self.sendsResponse = sendsResponse
+    }
+
+    init(_ status: Int, json: [String: Any], headers: [String: String] = [:]) {
+        self.init(status, data: try! JSONSerialization.data(withJSONObject: json), headers: headers)
+    }
+}
+
+private final class CloudMockURLProtocol: URLProtocol {
+    static let server = Server()
+
+    final class Server: @unchecked Sendable {
+        private let lock = NSLock()
+        private var received: [URLRequest] = []
+        private var handler: (URLRequest) -> CloudReply = { _ in CloudReply(500) }
+        private var onStop: (() -> Void)?
+
+        var requests: [URLRequest] {
+            lock.lock()
+            defer { lock.unlock() }
+            return received
+        }
+
+        func install(_ handler: @escaping (URLRequest) -> CloudReply) {
+            lock.lock()
+            defer { lock.unlock() }
+            received = []
+            self.handler = handler
+            onStop = nil
+        }
+
+        func observeStops(_ handler: @escaping () -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            onStop = handler
+        }
+
+        func didStop() {
+            lock.lock()
+            let handler = onStop
+            onStop = nil
+            lock.unlock()
+            handler?()
+        }
+
+        func reply(to request: URLRequest) -> CloudReply {
+            lock.lock()
+            received.append(request)
+            let handler = self.handler
+            lock.unlock()
+            return handler(request)
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let reply = Self.server.reply(to: request)
+        guard reply.sendsResponse else { return }
+        let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)!
+        if reply.redirects {
+            let redirected = URLRequest(url: URL(string: reply.headers["Location"]!)!)
+            client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: response)
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let chunkSize = 64 * 1024
+        for offset in stride(from: 0, to: reply.data.count, by: chunkSize) {
+            client?.urlProtocol(self, didLoad: reply.data.subdata(in: offset..<min(offset + chunkSize, reply.data.count)))
+        }
+        if reply.finishes { client?.urlProtocolDidFinishLoading(self) }
+    }
+
+    override func stopLoading() { Self.server.didStop() }
+}
