@@ -126,12 +126,14 @@ struct LibraryView: View {
                 .submitLabel(.search)
                 .focused($searchFocused)
                 .onSubmit { searchFocused = false }
+                .padding(.vertical, 6)
             if !query.text.isEmpty {
                 Button {
                     query.text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .frame(minWidth: 28, minHeight: 28)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Ink.color(Ink.muted))
@@ -139,7 +141,6 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
         .frame(minHeight: 44)
         .background(Ink.color(Ink.surface), in: RoundedRectangle(cornerRadius: 12))
     }

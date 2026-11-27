@@ -2,14 +2,19 @@ import ArcaeaCore
 import SwiftUI
 
 struct ScoreDeletionPrompt {
-    let song: Song
-    let chart: Chart
-    let record: LocalScore
+    let chartID: Int
+    let message: String
 
-    var message: String {
+    init(song: Song, chart: Chart, record: LocalScore) {
+        chartID = chart.id
         var title = chart.displayTitle(in: song)
         if chart.variant != nil { title += "\n归在「\(song.title)」下" }
-        return "\(title)\n\(chart.difficultyLabel)\n当前分数 \(formattedScore(record.value))"
+        message = "\(title)\n\(chart.difficultyLabel)\n当前分数 \(formattedScore(record.value))"
+    }
+
+    init(chartID: Int, record: LocalScore) {
+        self.chartID = chartID
+        message = "谱面 #\(chartID)\n当前曲库未收录\n当前分数 \(formattedScore(record.value))"
     }
 }
 
@@ -56,7 +61,7 @@ private struct ScoreDeletionConfirmation: ViewModifier {
 
     private func delete(_ selected: ScoreDeletionPrompt) {
         do {
-            try store.deleteScore(chartId: selected.chart.id)
+            try store.deleteScore(chartId: selected.chartID)
             deletionError = nil
         } catch {
             deletionError = error.localizedDescription
