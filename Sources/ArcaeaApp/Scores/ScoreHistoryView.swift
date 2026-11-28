@@ -139,7 +139,7 @@ struct ScoreHistoryView: View {
     }
 }
 
-private struct ScoreRestoreRequest: Identifiable {
+struct ScoreRestoreRequest: Identifiable {
     enum Action {
         case history(ScoreRestorePreview)
         case backup(ScoreBackupRestorePreview)
@@ -172,14 +172,14 @@ private struct ScoreRestoreRequest: Identifiable {
     static func history(_ id: Int64, store: AppStore) throws -> ScoreRestoreRequest {
         let preview = try store.previewHistoryRestore(historyID: id)
         let detail = try store.historyDetail(id: id)
-        return ScoreRestoreRequest(action: .history(preview), version: detail.version, currentPlans: store.plans,
+        return ScoreRestoreRequest(action: .history(preview), version: detail.version, currentPlans: preview.currentPlans,
                                    targetPlans: detail.plans.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.chartID, $0.plan) }) })
     }
 
     @MainActor
     static func backup(_ data: Data, store: AppStore) throws -> ScoreRestoreRequest {
         let preview = try store.previewBackupRestore(data: data)
-        return ScoreRestoreRequest(action: .backup(preview), version: nil, currentPlans: store.plans,
+        return ScoreRestoreRequest(action: .backup(preview), version: nil, currentPlans: preview.currentPlans,
                                    targetPlans: Dictionary(uniqueKeysWithValues: preview.backup.plans.map { ($0.chartID, $0.plan) }))
     }
 }

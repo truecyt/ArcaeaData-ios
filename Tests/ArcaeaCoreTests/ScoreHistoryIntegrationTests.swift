@@ -1,5 +1,6 @@
 import ArcaeaCore
 @testable import ArcaeaData
+import Combine
 import Foundation
 import UIKit
 import XCTest
@@ -166,6 +167,83 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         XCTAssertThrowsError(try app.restoreBackup(preview))
         XCTAssertEqual(app.plans[chart.id]?.favorite, true)
         try assertCommitted(app)
+    }
+
+    @MainActor
+    func testBackupReviewBindsCurrentPlansToPreviewWhenWriterRunsAfterAppRead() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        try app.setFavorite(chart: chart, favorite: true)
+        let cachedPlans = app.plans
+        let external = try ScoreStore(databaseURL: databaseURL)
+        let data = try JSONEncoder().encode(ScoreBackup(scores: [], plans: []))
+        var wroteBetweenReads = false
+        let observation = app.objectWillChange.sink {
+            guard !wroteBetweenReads else { return }
+            wroteBetweenReads = true
+            do {
+                try external.setTarget(chart: chart, score: 9_800_000, updatedAt: 123)
+            } catch { XCTFail("Interleaved write failed \(error)") }
+        }
+        defer { observation.cancel() }
+
+        let request = try ScoreRestoreRequest.backup(data, store: app)
+        let confirmedPlans = try external.allPlans()
+        XCTAssertTrue(wroteBetweenReads)
+        XCTAssertEqual(app.plans, cachedPlans)
+        XCTAssertNotEqual(cachedPlans, confirmedPlans)
+        XCTAssertEqual(request.currentPlans, confirmedPlans)
+        guard case let .backup(preview) = request.action else { return XCTFail("Expected backup preview") }
+        XCTAssertEqual(preview.currentPlans, confirmedPlans)
+        XCTAssertEqual(preview.currentPlanCount, confirmedPlans.count)
+        XCTAssertEqual(preview.changedPlanIDs, [chart.id])
+        try app.restoreBackup(preview)
+        XCTAssertTrue(app.plans.isEmpty)
+        XCTAssertEqual(preview.currentPlans, confirmedPlans)
+        let recovery = try app.historyDetail(id: XCTUnwrap(app.history.first?.id))
+        let recoveredPlans = Dictionary(uniqueKeysWithValues: try XCTUnwrap(recovery.plans).map { ($0.chartID, $0.plan) })
+        XCTAssertEqual(recoveredPlans, request.currentPlans)
+    }
+
+    @MainActor
+    func testHistoryReviewIncludingPlansBindsCurrentValuesToPreviewRevision() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        try app.setFavorite(chart: chart, favorite: true)
+        let targetPlans = app.plans
+        let data = try JSONEncoder().encode(ScoreBackup(scores: [], plans: [
+            ChartPlanRecord(chartID: chart.id, plan: ChartPlan(targetGrade: "EX", updatedAt: 99))
+        ]))
+        try app.restoreBackup(app.previewBackupRestore(data: data))
+        let historyID = try XCTUnwrap(app.history.first?.id)
+        let cachedPlans = app.plans
+        let external = try ScoreStore(databaseURL: databaseURL)
+        var wroteBetweenReads = false
+        let observation = app.objectWillChange.sink {
+            guard !wroteBetweenReads else { return }
+            wroteBetweenReads = true
+            do {
+                try external.setTarget(chart: chart, score: 9_900_000, updatedAt: 123)
+            } catch { XCTFail("Interleaved write failed \(error)") }
+        }
+        defer { observation.cancel() }
+
+        let request = try ScoreRestoreRequest.history(historyID, store: app)
+        let confirmedPlans = try external.allPlans()
+        XCTAssertTrue(wroteBetweenReads)
+        XCTAssertEqual(app.plans, cachedPlans)
+        XCTAssertNotEqual(cachedPlans, confirmedPlans)
+        XCTAssertEqual(request.currentPlans, confirmedPlans)
+        guard case let .history(preview) = request.action else { return XCTFail("Expected history preview") }
+        XCTAssertTrue(preview.restoresPlans)
+        XCTAssertEqual(preview.currentPlans, confirmedPlans)
+        XCTAssertEqual(preview.changedPlanIDs, [chart.id])
+        try app.restoreHistory(preview)
+        XCTAssertEqual(app.plans, targetPlans)
+        XCTAssertEqual(preview.currentPlans, confirmedPlans)
+        let recovery = try app.historyDetail(id: XCTUnwrap(app.history.first?.id))
+        let recoveredPlans = Dictionary(uniqueKeysWithValues: try XCTUnwrap(recovery.plans).map { ($0.chartID, $0.plan) })
+        XCTAssertEqual(recoveredPlans, request.currentPlans)
     }
 
     @MainActor

@@ -75,15 +75,17 @@ public struct ScoreRestorePreview: Equatable, Sendable {
     public let restoresPlans: Bool
     public let diff: ScoreHistoryDiff
     public let changedPlanIDs: [Int]
+    public let currentPlans: [Int: ChartPlan]
     let databaseID: String
 
     init(historyID: Int64, stateToken: Int64, restoresPlans: Bool,
-         diff: ScoreHistoryDiff, changedPlanIDs: [Int], databaseID: String) {
+         diff: ScoreHistoryDiff, changedPlanIDs: [Int], currentPlans: [Int: ChartPlan], databaseID: String) {
         self.historyID = historyID
         self.stateToken = stateToken
         self.restoresPlans = restoresPlans
         self.diff = diff
         self.changedPlanIDs = changedPlanIDs
+        self.currentPlans = currentPlans
         self.databaseID = databaseID
     }
 }

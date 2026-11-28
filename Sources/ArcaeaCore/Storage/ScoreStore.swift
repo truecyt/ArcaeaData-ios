@@ -178,11 +178,13 @@ public final class ScoreStore {
         try database.transaction {
             let detail = try historyDetail(id: historyID)
             let state = try stateRevision()
+            let currentPlans = try allPlans()
             return ScoreRestorePreview(
                 historyID: historyID, stateToken: detail.plans == nil ? state.scores : state.all,
                 restoresPlans: detail.plans != nil,
                 diff: ScoreHistoryDiff(before: try scoreRecords(), after: detail.scores),
-                changedPlanIDs: try detail.plans.map { try changedPlans(to: $0) } ?? [], databaseID: state.id
+                changedPlanIDs: detail.plans.map { changedPlans(from: currentPlans, to: $0) } ?? [],
+                currentPlans: currentPlans, databaseID: state.id
             )
         }
     }
@@ -230,11 +232,12 @@ public final class ScoreStore {
         let backup = try decodeBackup(data)
         return try database.transaction {
             let state = try stateRevision()
+            let currentPlans = try allPlans()
             return ScoreBackupRestorePreview(
                 backup: backup, stateToken: state.all,
                 diff: ScoreHistoryDiff(before: try scoreRecords(), after: backup.scores),
-                currentPlanCount: try planRecords().count, changedPlanIDs: try changedPlans(to: backup.plans),
-                databaseID: state.id
+                currentPlanCount: currentPlans.count, changedPlanIDs: changedPlans(from: currentPlans, to: backup.plans),
+                currentPlans: currentPlans, databaseID: state.id
             )
         }
     }
@@ -307,8 +310,7 @@ public final class ScoreStore {
         return value
     }
 
-    private func changedPlans(to plans: [ChartPlanRecord]) throws -> [Int] {
-        let before = try allPlans()
+    private func changedPlans(from before: [Int: ChartPlan], to plans: [ChartPlanRecord]) -> [Int] {
         let after = Dictionary(uniqueKeysWithValues: plans.map { ($0.chartID, $0.plan) })
         return Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
     }
@@ -331,7 +333,7 @@ public final class ScoreStore {
         source: ScoreHistorySource, timestamp: Int64
     ) throws {
         let diff = ScoreHistoryDiff(before: before, after: after)
-        let planChanges = try plans.map { try changedPlans(to: $0) } ?? []
+        let planChanges = try plans.map { changedPlans(from: try allPlans(), to: $0) } ?? []
         guard !diff.isEmpty || !planChanges.isEmpty else { return }
         let snapshot = StoredScoreHistory(scores: before, plans: try plans.map { _ in try planRecords() })
         let data = try JSONEncoder().encode(snapshot)
