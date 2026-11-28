@@ -3,6 +3,7 @@ public struct LocalBest: Sendable {
     public let recordedCount: Int
     public let b50: Double
     public let b10: Double
+    public let estimatedPtt: Double
     public let estimateText: String
 
     private init(entries: [RankedScore], recordedCount: Int) {
@@ -13,18 +14,20 @@ public struct LocalBest: Sendable {
         let sum10 = ratings.prefix(10).reduce(0, +)
         b50 = sum50 / 50
         b10 = sum10 / 10
-        estimateText = entries.isEmpty ? "—" : formatEstimatedPtt((sum50 + sum10) / 60)
+        estimatedPtt = (sum50 + sum10) / 60
+        estimateText = entries.isEmpty ? "—" : formatEstimatedPtt(estimatedPtt)
     }
 
     public static func from(songs: [Song], scores: [Int: LocalScore]) -> LocalBest {
         let ranked = songs.flatMap { song in
             song.charts.compactMap { chart -> RankedScore? in
-                guard let record = scores[chart.id] else { return nil }
+                guard let record = scores[chart.id], chart.constant.isFinite else { return nil }
                 let rating = Potential.playRating(
                     constant: chart.constant,
                     score: Int64(record.value),
                     cleared: record.cleared
                 )
+                guard rating.isFinite else { return nil }
                 return RankedScore(song: song, chart: chart, record: record, rating: rating)
             }
         }.sorted {
