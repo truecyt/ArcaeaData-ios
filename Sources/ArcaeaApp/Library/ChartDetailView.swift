@@ -272,11 +272,14 @@ struct ChartDetailView: View {
                 }
                 .buttonStyle(.bordered)
                 if plan.hasTarget {
-                    Button("清除目标", role: .destructive) {
+                    Button(role: .destructive) {
                         do { try store.clearTarget(chartID: chart.id) }
                         catch { planError = error.localizedDescription }
+                    } label: {
+                        Text("清除目标")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .frame(minHeight: 44)
                 }
                 NavigationLink { PracticeListView() } label: {
                     Label("待练与收藏清单", systemImage: "star.square").frame(minHeight: 44)

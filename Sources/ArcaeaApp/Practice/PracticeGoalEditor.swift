@@ -188,8 +188,11 @@ struct PracticeGoalEditor: View {
                     .font(.footnote)
                     if store.plans[chartID]?.hasTarget == true {
                         Section {
-                            Button("清除已保存目标", role: .destructive) { clearTarget() }
-                                .frame(minHeight: 44)
+                            Button(role: .destructive) { clearTarget() } label: {
+                                Text("清除已保存目标")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
                         } footer: { Text("收藏会继续保留。") }
                     }
                 } else {

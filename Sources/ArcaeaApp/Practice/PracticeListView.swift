@@ -82,7 +82,11 @@ struct PracticeListView: View {
                 ProgressView("正在读取收藏与目标…")
             case let .failed(message):
                 Text("无法读取本机清单。\(message)").foregroundStyle(Ink.color(Ink.dangerText))
-                Button("重试", action: store.retryScores).frame(minHeight: 44)
+                Button(action: store.retryScores) {
+                    Text("重试")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
             case .ready:
                 catalogStatus
                 if items.isEmpty {
@@ -119,7 +123,11 @@ struct PracticeListView: View {
         case .loading: ProgressView("正在读取曲库，收藏和目标仍保留…")
         case let .failed(message):
             Text("无法读取曲库。\(message)").foregroundStyle(Ink.color(Ink.dangerText))
-            Button("重试曲库", action: store.retryCatalog).frame(minHeight: 44)
+            Button(action: store.retryCatalog) {
+                Text("重试曲库")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
         }
     }
 
@@ -139,9 +147,10 @@ struct PracticeListView: View {
                         catch { errorMessage = error.localizedDescription }
                     } label: {
                         Label(item.plan.favorite ? "取消收藏" : "收藏", systemImage: item.plan.favorite ? "star.fill" : "star")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
                     removeButton(item)
                 }
             } else {
@@ -183,9 +192,10 @@ struct PracticeListView: View {
     private func removeButton(_ item: PracticeListItem) -> some View {
         Button(role: .destructive) { removal = item } label: {
             Label("移除计划", systemImage: "trash")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .frame(minHeight: 44)
         .accessibilityLabel("移除 \(item.title) 的收藏和目标")
     }
 
