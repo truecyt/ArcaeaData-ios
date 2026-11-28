@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct ChartDetailView: View {
     private struct EditorContext: Identifiable {
+        let song: Song
         let chart: Chart
         let record: LocalScore?
         var id: Int { chart.id }
@@ -17,6 +18,13 @@ struct ChartDetailView: View {
     @State private var selectedChartID: Int
     @State private var editor: EditorContext?
     @State private var deletionPrompt: ScoreDeletionPrompt?
+    @State private var goalChart: Chart?
+    @State private var planError: String?
+
+    private var currentSong: Song? {
+        store.snapshot.songs.first { $0.charts.contains { $0.id == selectedChartID } }
+            ?? store.snapshot.songs.first { $0.id == song.id }
+    }
 
     init(song: Song, chartId: Int) {
         self.song = song
@@ -27,13 +35,14 @@ struct ChartDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if let chart = song.charts.first(where: { $0.id == selectedChartID }) {
+                if let chart = currentSong?.charts.first(where: { $0.id == selectedChartID }) {
                     banner(chart)
                     chartPicker
                     parameters(chart)
                     localScore(chart)
+                    practicePlan(chart)
                 } else {
-                    Text("此曲目暂无谱面")
+                    Text("当前曲库未收录此谱面，已保存的成绩、收藏和目标仍可在本地查分与待练清单查看。")
                         .foregroundStyle(Ink.color(Ink.muted))
                         .catalogCard()
                 }
@@ -49,14 +58,20 @@ struct ChartDetailView: View {
         .toolbarBackground(Ink.color(Ink.background), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .sheet(item: $editor) { context in
-            ScoreEditorSheet(song: song, chart: context.chart, record: context.record)
+            ScoreEditorSheet(song: context.song, chart: context.chart, record: context.record)
         }
+        .sheet(item: $goalChart) { chart in
+            PracticeGoalEditor(chart: chart, plan: store.plans[chart.id] ?? ChartPlan(), record: store.scores[chart.id])
+        }
+        .alert("无法更新练习计划", isPresented: Binding(get: { planError != nil }, set: { if !$0 { planError = nil } })) {
+            Button("好", role: .cancel) { planError = nil }
+        } message: { Text(planError ?? "") }
         .scoreDeletionConfirmation($deletionPrompt)
     }
 
     private func banner(_ chart: Chart) -> some View {
-        let title = chart.displayTitle(in: song)
-        let pack = chart.displayPack(in: song)
+        let title = chart.displayTitle(in: currentSong ?? song)
+        let pack = chart.displayPack(in: currentSong ?? song)
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
@@ -69,10 +84,10 @@ struct ChartDetailView: View {
                 Text(title)
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text(chart.displayArtist(in: song))
+                Text(chart.displayArtist(in: currentSong ?? song))
                     .foregroundStyle(Ink.color(Ink.muted))
                 if chart.variant != nil {
-                    Text("归在「\(song.title)」下")
+                    Text("归在「\((currentSong ?? song).title)」下")
                         .font(.subheadline)
                         .foregroundStyle(Ink.color(Ink.muted))
                 }
@@ -88,12 +103,12 @@ struct ChartDetailView: View {
         let covers = store.snapshot.covers
         if let exact = covers.url(for: chart.id) { return exact }
         guard chart.variant == nil else { return nil }
-        return song.charts.lazy.filter { $0.variant == nil }.compactMap { covers.url(for: $0.id) }.first
+        return (currentSong?.charts ?? []).lazy.filter { $0.variant == nil }.compactMap { covers.url(for: $0.id) }.first
     }
 
     private var chartPicker: some View {
-        let standard = song.charts.filter { $0.variant == nil }
-        let alternatives = song.charts.filter { $0.variant != nil }
+        let standard = (currentSong?.charts ?? []).filter { $0.variant == nil }
+        let alternatives = (currentSong?.charts ?? []).filter { $0.variant != nil }
         return VStack(alignment: .leading, spacing: 12) {
             if !standard.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: tabWidth), spacing: 8)], spacing: 8) {
@@ -110,7 +125,7 @@ struct ChartDetailView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Ink.color(Ink.muted))
                     ForEach(alternatives) { chart in
-                        chartButton(chart, title: chart.displayTitle(in: song))
+                        chartButton(chart, title: chart.displayTitle(in: currentSong ?? song))
                     }
                 }
             }
@@ -209,7 +224,7 @@ struct ChartDetailView: View {
             layout {
                 editButton(chart, record: record)
                 Button(role: .destructive) {
-                    deletionPrompt = ScoreDeletionPrompt(song: song, chart: chart, record: record)
+                    deletionPrompt = ScoreDeletionPrompt(song: currentSong ?? song, chart: chart, record: record)
                 } label: {
                     Text("删除成绩")
                         .foregroundStyle(Ink.color(Ink.dangerText))
@@ -223,7 +238,7 @@ struct ChartDetailView: View {
 
     private func editButton(_ chart: Chart, record: LocalScore?) -> some View {
         Button {
-            editor = EditorContext(chart: chart, record: record)
+            editor = EditorContext(song: currentSong ?? song, chart: chart, record: record)
         } label: {
             Text(record == nil ? "录入成绩" : "修改成绩")
                 .foregroundStyle(Ink.color(Ink.background))
@@ -231,5 +246,46 @@ struct ChartDetailView: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
+    }
+
+    private func practicePlan(_ chart: Chart) -> some View {
+        let plan = store.plans[chart.id] ?? ChartPlan()
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("收藏与目标").font(.headline).accessibilityAddTraits(.isHeader)
+            if store.scoresState == .ready {
+                Button {
+                    do { try store.setFavorite(chart: chart, favorite: !plan.favorite) }
+                    catch { planError = error.localizedDescription }
+                } label: {
+                    Label(plan.favorite ? "取消收藏" : "收藏谱面", systemImage: plan.favorite ? "star.fill" : "star")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                Text(PracticePlanText.target(plan))
+                if plan.hasTarget {
+                    Text(PracticePlanText.status(PracticeGoals.status(plan: plan, chart: chart, record: store.scores[chart.id])))
+                        .font(.subheadline.weight(.semibold))
+                }
+                Button { goalChart = chart } label: {
+                    Label("目标与推分估算", systemImage: "chart.line.uptrend.xyaxis")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                if plan.hasTarget {
+                    Button("清除目标", role: .destructive) {
+                        do { try store.clearTarget(chartID: chart.id) }
+                        catch { planError = error.localizedDescription }
+                    }
+                    .frame(minHeight: 44)
+                }
+                NavigationLink { PracticeListView() } label: {
+                    Label("待练与收藏清单", systemImage: "star.square").frame(minHeight: 44)
+                }
+            } else {
+                Text("请先恢复本机成绩库的读取，以查看收藏和目标。")
+                    .foregroundStyle(Ink.color(Ink.muted))
+            }
+        }
+        .catalogCard()
     }
 }

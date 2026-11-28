@@ -19,6 +19,12 @@ struct LocalBestView: View {
         List {
             if store.scoresState == .ready {
                 NavigationLink {
+                    PracticeListView()
+                } label: {
+                    Label("待练与收藏", systemImage: "star.square")
+                }
+                .bestListRow()
+                NavigationLink {
                     ScoreHistoryView()
                 } label: {
                     Label("历史与备份", systemImage: "clock.arrow.circlepath")

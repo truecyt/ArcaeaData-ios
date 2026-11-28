@@ -11,8 +11,10 @@ struct LibraryView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var searchFocused: Bool
+    @ScaledMetric(relativeTo: .subheadline) private var chartActionWidth: CGFloat = 170
     @State private var query = CatalogFilter.Query()
     @State private var sheet: Sheet?
+    @State private var errorMessage: String?
 
     var body: some View {
         Group {
@@ -40,6 +42,13 @@ struct LibraryView: View {
         .toolbarBackground(Ink.color(Ink.background), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                NavigationLink {
+                    PracticeListView()
+                } label: {
+                    Label("待练", systemImage: "star.square")
+                }
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("数据") {
                     searchFocused = false
@@ -55,6 +64,9 @@ struct LibraryView: View {
                 CatalogDataSheet()
             }
         }
+        .alert("无法更新收藏", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好", role: .cancel) { errorMessage = nil }
+        } message: { Text(errorMessage ?? "") }
     }
 
     private var library: some View {
@@ -97,12 +109,23 @@ struct LibraryView: View {
                             .padding(.vertical, 28)
                     }
                     ForEach(matches, id: \.song.id) { match in
-                        NavigationLink {
-                            ChartDetailView(song: match.song, chartId: initialChartID(for: match))
-                        } label: {
-                            LibrarySongCard(song: match.song, covers: store.snapshot.covers, cache: store.coverCache)
+                        VStack(alignment: .leading, spacing: 0) {
+                            NavigationLink {
+                                ChartDetailView(song: match.song, chartId: initialChartID(for: match))
+                            } label: {
+                                LibrarySongCard(song: match.song, covers: store.snapshot.covers, cache: store.coverCache)
+                            }
+                            .buttonStyle(.plain)
+                            LazyVGrid(columns: dynamicTypeSize.isAccessibilitySize ? [GridItem(.flexible())]
+                                      : [GridItem(.adaptive(minimum: chartActionWidth), spacing: 8)], spacing: 4) {
+                                ForEach(match.song.charts) { chart in
+                                    chartActions(chart, song: match.song)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 10)
                         }
-                        .buttonStyle(.plain)
+                        .background(PackPalette.gradient(for: match.song.pack), in: RoundedRectangle(cornerRadius: 16))
                     }
                 }
                 .frame(maxWidth: 680)
@@ -111,6 +134,36 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private func chartActions(_ chart: Chart, song: Song) -> some View {
+        let favorite = store.plans[chart.id]?.favorite == true
+        return HStack(spacing: 4) {
+            NavigationLink {
+                ChartDetailView(song: song, chartId: chart.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(chart.difficultyLabel).font(.subheadline.weight(.semibold))
+                    if chart.variant != nil { Text(chart.displayTitle(in: song)).font(.caption) }
+                }
+                .foregroundStyle(chart.difficulty.color)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                do { try store.setFavorite(chart: chart, favorite: !favorite) }
+                catch { errorMessage = error.localizedDescription }
+            } label: {
+                Image(systemName: favorite ? "star.fill" : "star")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.scoresState != .ready)
+            .accessibilityLabel("\(favorite ? "取消收藏" : "收藏") \(chart.displayTitle(in: song)) \(chart.difficultyLabel)")
+            .accessibilityValue(favorite ? "已收藏" : "未收藏")
         }
     }
 
@@ -177,7 +230,6 @@ private struct LibrarySongCard: View {
     let cache: CoverImageCache
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption) private var badgeWidth: CGFloat = 63
 
     private var coverURL: String? {
         song.charts.lazy.filter { $0.variant == nil }.compactMap { covers.url(for: $0.id) }.first
@@ -199,35 +251,12 @@ private struct LibrarySongCard: View {
                 Text(song.artist)
                     .font(.subheadline)
                     .foregroundStyle(Ink.color(Ink.muted))
-
-                let standard = song.charts.filter { $0.variant == nil }
-                if !standard.isEmpty {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: badgeWidth), spacing: 4, alignment: .leading)],
-                              alignment: .leading, spacing: 4) {
-                        ForEach(standard) { chart in
-                            Text(chart.difficultyLabel)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Ink.color(Ink.background))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 3)
-                                .background(chart.difficulty.color, in: RoundedRectangle(cornerRadius: 5))
-                        }
-                    }
-                    .padding(.top, 3)
-                }
-
-                ForEach(song.charts.filter { $0.variant != nil }) { chart in
-                    Text("另名 BYD · \(chart.displayTitle(in: song)) ›")
-                        .font(.caption)
-                        .foregroundStyle(chart.difficulty.color)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PackPalette.gradient(for: song.pack), in: RoundedRectangle(cornerRadius: 16))
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
     }
