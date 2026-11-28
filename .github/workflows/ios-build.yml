@@ -15,8 +15,6 @@ permissions:
 jobs:
   build:
     runs-on: macos-26
-    env:
-      APP_GROUP_ID: group.dev.chartarchive.arcaea
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -256,125 +254,9 @@ jobs:
           fi
           mv "$work_dir/$ipa_name" build/
 
-      - name: Build and ad-hoc sign optional Share Extension IPA
-        shell: bash
-        run: |
-          set -euo pipefail
-          work_dir="$(mktemp -d)"
-          trap 'rm -rf "$work_dir"' EXIT
-          ipa_name="ArcaeaData-with-share-unsigned.ipa"
-
-          xcodebuild \
-            -project ArcaeaData.xcodeproj \
-            -scheme ArcaeaDataWithShare \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$work_dir/DerivedData" \
-            APP_GROUP_ID="$APP_GROUP_ID" \
-            CODE_SIGNING_ALLOWED=NO build
-
-          app_path="$work_dir/DerivedData/Build/Products/Release-iphoneos/ArcaeaDataWithShare.app"
-          appex_path="$app_path/PlugIns/ArcaeaShareExtension.appex"
-          test -f "$app_path/Info.plist"
-          test -f "$appex_path/Info.plist"
-          test -d "$app_path/Frameworks/ArcaeaCore.framework"
-          test -f "$app_path/Catalog/catalog-v2.db"
-          test -f "$app_path/OCR/index.html"
-          test -z "$(find "$app_path" -name 'embedded.mobileprovision')"
-
-          WORK_DIR="$work_dir" APP_PATH="$app_path" APPEX_PATH="$appex_path" python3 - <<'PY'
-          import os
-          import plistlib
-          from pathlib import Path
-
-          work = Path(os.environ["WORK_DIR"])
-          expected = [os.environ["APP_GROUP_ID"]]
-          sources = {
-              "app": Path("Sources/ArcaeaApp/ArcaeaDataWithShare.entitlements"),
-              "extension": Path("Sources/ArcaeaShareExtension/ArcaeaShareExtension.entitlements"),
-          }
-          for name, source in sources.items():
-              entitlements = plistlib.loads(source.read_bytes())
-              groups = entitlements["com.apple.security.application-groups"]
-              entitlements["com.apple.security.application-groups"] = [
-                  value.replace("$(APP_GROUP_ID)", os.environ["APP_GROUP_ID"])
-                  for value in groups
-              ]
-              assert entitlements["com.apple.security.application-groups"] == expected
-              (work / f"{name}.entitlements").write_bytes(plistlib.dumps(entitlements))
-
-          app = plistlib.loads((Path(os.environ["APP_PATH"]) / "Info.plist").read_bytes())
-          extension = plistlib.loads((Path(os.environ["APPEX_PATH"]) / "Info.plist").read_bytes())
-          assert app["ArcaeaAppGroupID"] == expected[0]
-          assert extension["ArcaeaAppGroupID"] == expected[0]
-          assert app["NSAppTransportSecurity"]["NSAllowsLocalNetworking"] is True
-          schemes = [scheme for entry in app["CFBundleURLTypes"] for scheme in entry["CFBundleURLSchemes"]]
-          assert schemes == ["arcaeaarchive"]
-          assert extension["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.share-services"
-          PY
-
-          while IFS= read -r -d '' framework; do
-            codesign --force --sign - --timestamp=none "$framework"
-          done < <(find "$app_path" -depth \( \( -type d -name '*.framework' \) -o \( -type f -name '*.dylib' \) \) -print0)
-          codesign --force --sign - --timestamp=none --entitlements "$work_dir/extension.entitlements" "$appex_path"
-          codesign --force --sign - --timestamp=none --entitlements "$work_dir/app.entitlements" "$app_path"
-          codesign --verify --deep --strict --verbose=2 "$app_path"
-          test -z "$(find "$app_path" -name 'embedded.mobileprovision')"
-
-          verify_adhoc() {
-            local metadata
-            metadata="$(codesign --display --verbose=4 "$1" 2>&1)"
-            printf '%s\n' "$metadata" | grep -q '^Signature=adhoc$'
-            if printf '%s\n' "$metadata" | grep -q '^Authority='; then
-              echo "Unexpected certificate authority: $1" >&2
-              exit 1
-            fi
-          }
-          verify_adhoc "$appex_path"
-          verify_adhoc "$app_path"
-          while IFS= read -r -d '' framework; do
-            codesign --verify --strict "$framework"
-            verify_adhoc "$framework"
-          done < <(find "$app_path" -depth \( \( -type d -name '*.framework' \) -o \( -type f -name '*.dylib' \) \) -print0)
-          codesign -d --entitlements - --xml "$app_path" > "$work_dir/signed-app.entitlements"
-          codesign -d --entitlements - --xml "$appex_path" > "$work_dir/signed-extension.entitlements"
-          WORK_DIR="$work_dir" python3 - <<'PY'
-          import os
-          import plistlib
-          from pathlib import Path
-
-          work = Path(os.environ["WORK_DIR"])
-          app = plistlib.loads((work / "signed-app.entitlements").read_bytes())
-          extension = plistlib.loads((work / "signed-extension.entitlements").read_bytes())
-          key = "com.apple.security.application-groups"
-          assert app[key] == extension[key] == [os.environ["APP_GROUP_ID"]]
-          PY
-
-          mkdir -p "$work_dir/Payload" build
-          ditto "$app_path" "$work_dir/Payload/ArcaeaDataWithShare.app"
-          (
-            cd "$work_dir"
-            zip -qry "$ipa_name" Payload
-          )
-          unzip -tq "$work_dir/$ipa_name"
-          unzip -p "$work_dir/$ipa_name" Payload/ArcaeaDataWithShare.app/PlugIns/ArcaeaShareExtension.appex/Info.plist > /dev/null
-          if unzip -Z1 "$work_dir/$ipa_name" | grep -E '(^|/)embedded.mobileprovision$'; then
-            echo 'Unexpected provisioning profile in optional IPA' >&2
-            exit 1
-          fi
-          mv "$work_dir/$ipa_name" build/
-
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: ArcaeaData-unsigned-ipa
           path: build/ArcaeaData-unsigned.ipa
-          if-no-files-found: error
-
-      - name: Upload optional Share Extension IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ArcaeaData-with-share-unsigned-ipa
-          path: build/ArcaeaData-with-share-unsigned.ipa
           if-no-files-found: error
