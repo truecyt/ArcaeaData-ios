@@ -98,6 +98,7 @@ targets:
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
           NSExtensionAttributes:
             NSExtensionActivationRule:
+              NSExtensionActivationDictionaryVersion: 2
               NSExtensionActivationSupportsImageWithMaxCount: 1
     settings:
       base:
