@@ -11,8 +11,18 @@ final class AppStore: ObservableObject {
     }
 
     @Published private(set) var snapshot = CatalogSnapshot.empty
-    @Published private(set) var scores: [Int: LocalScore] = [:]
-    @Published private(set) var localBest = LocalBest.from(songs: [], scores: [:])
+    private struct CommittedLocalState {
+        var scores: [Int: LocalScore] = [:]
+        var plans: [Int: ChartPlan] = [:]
+        var history: [ScoreHistoryVersion] = []
+        var best = LocalBest.from(songs: [], scores: [:])
+    }
+
+    @Published private var committedLocalState = CommittedLocalState()
+    var scores: [Int: LocalScore] { committedLocalState.scores }
+    var plans: [Int: ChartPlan] { committedLocalState.plans }
+    var history: [ScoreHistoryVersion] { committedLocalState.history }
+    var localBest: LocalBest { committedLocalState.best }
     @Published private(set) var catalogState: LoadState = .loading
     @Published private(set) var scoresState: LoadState = .loading
     @Published private(set) var lastCatalogCheck: Date?
@@ -73,19 +83,100 @@ final class AppStore: ObservableObject {
         loadScores()
     }
 
-    func saveScore(chart: Chart, score: Int, judgments: Judgments?, cleared: Bool?) throws {
-        guard let scoreStore else { throw ScoresUnavailable() }
-        let updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
-        try scoreStore.save(chart: chart, score: score, judgments: judgments, cleared: cleared, updatedAt: updatedAt)
-        scores[chart.id] = LocalScore(value: score, judgments: judgments, cleared: cleared, updatedAt: updatedAt)
-        rebuildBest()
+    func saveScore(
+        chart: Chart, score: Int, judgments: Judgments?, cleared: Bool?, source: ScoreHistorySource = .manual
+    ) throws {
+        try mutateLocalState { store in
+            try store.save(chart: chart, score: score, judgments: judgments, cleared: cleared,
+                           updatedAt: ScoreStore.currentTimestamp(), source: source)
+        }
     }
 
     func deleteScore(chartId: Int) throws {
+        try mutateLocalState { try $0.delete(chartId: chartId) }
+    }
+
+    func setFavorite(chart: Chart, favorite: Bool) throws {
+        try mutateLocalState {
+            try $0.setFavorite(chartID: chart.id, favorite: favorite, updatedAt: ScoreStore.currentTimestamp())
+        }
+    }
+
+    func setTarget(
+        chart: Chart, targetScore: Int? = nil, targetGrade: String? = nil, targetRating: Double? = nil
+    ) throws {
+        let current = snapshot.songs.lazy.flatMap(\.charts).first(where: { $0.id == chart.id }) ?? chart
+        try mutateLocalState {
+            try $0.setTarget(chart: current, score: targetScore, grade: targetGrade, rating: targetRating,
+                             updatedAt: ScoreStore.currentTimestamp())
+        }
+    }
+
+    func clearTarget(chartID: Int) throws {
+        try mutateLocalState { try $0.clearTarget(chartID: chartID, updatedAt: ScoreStore.currentTimestamp()) }
+    }
+
+    func clearPlan(chartID: Int) throws {
+        try mutateLocalState { try $0.removePlan(chartID: chartID) }
+    }
+
+    func historyDetail(id: Int64) throws -> ScoreHistoryDetail {
         guard let scoreStore else { throw ScoresUnavailable() }
-        try scoreStore.delete(chartId: chartId)
-        scores.removeValue(forKey: chartId)
-        rebuildBest()
+        return try scoreStore.historyDetail(id: id)
+    }
+
+    func previewHistoryRestore(historyID: Int64) throws -> ScoreRestorePreview {
+        try refreshLocalState()
+        guard let scoreStore else { throw ScoresUnavailable() }
+        return try scoreStore.previewRestore(historyID: historyID)
+    }
+
+    func restoreHistory(_ preview: ScoreRestorePreview) throws {
+        try mutateLocalState { try $0.restore(preview) }
+    }
+
+    func exportBackup() throws -> Data {
+        guard let scoreStore else { throw ScoresUnavailable() }
+        return try scoreStore.encodeBackup()
+    }
+
+    func previewBackupRestore(data: Data) throws -> ScoreBackupRestorePreview {
+        try refreshLocalState()
+        guard let scoreStore else { throw ScoresUnavailable() }
+        return try scoreStore.previewBackupRestore(data: data)
+    }
+
+    func previewBackupRestore(fileURL: URL) throws -> ScoreBackupRestorePreview {
+        try previewBackupRestore(data: ScoreBackupDocument.readBounded(from: fileURL))
+    }
+
+    func restoreBackup(_ preview: ScoreBackupRestorePreview) throws {
+        try mutateLocalState { try $0.restoreBackup(preview) }
+    }
+
+    func refreshLocalState() throws {
+        guard let scoreStore else { throw ScoresUnavailable() }
+        let state = try scoreStore.readState()
+        committedLocalState = CommittedLocalState(
+            scores: state.scores, plans: state.plans, history: state.history,
+            best: LocalBest.from(songs: snapshot.songs, scores: state.scores)
+        )
+        scoresState = .ready
+    }
+
+    private func mutateLocalState(_ mutation: (ScoreStore) throws -> Void) throws {
+        guard let scoreStore else { throw ScoresUnavailable() }
+        do {
+            try mutation(scoreStore)
+            try refreshLocalState()
+        } catch {
+            do {
+                try refreshLocalState()
+            } catch {
+                scoresState = .failed(error.localizedDescription)
+            }
+            throw error
+        }
     }
 
     private func loadCatalog() async {
@@ -210,17 +301,17 @@ final class AppStore: ObservableObject {
         guard scoresState == .loading else { return }
         do {
             let store = try ScoreStore(databaseURL: scoresDatabaseURL)
-            scores = try store.allScores()
             scoreStore = store
-            rebuildBest()
-            scoresState = .ready
+            try refreshLocalState()
         } catch {
             scoresState = .failed(error.localizedDescription)
         }
     }
 
     private func rebuildBest() {
-        localBest = LocalBest.from(songs: snapshot.songs, scores: scores)
+        var next = committedLocalState
+        next.best = LocalBest.from(songs: snapshot.songs, scores: next.scores)
+        committedLocalState = next
     }
 
     private struct ScoresUnavailable: LocalizedError {

@@ -17,6 +17,14 @@ struct LocalBestView: View {
 
     var body: some View {
         List {
+            if store.scoresState == .ready {
+                NavigationLink {
+                    ScoreHistoryView()
+                } label: {
+                    Label("历史与备份", systemImage: "clock.arrow.circlepath")
+                }
+                .bestListRow()
+            }
             if isReady {
                 metrics
                     .bestListRow()

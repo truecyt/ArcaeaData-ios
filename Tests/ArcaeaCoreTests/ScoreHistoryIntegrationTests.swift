@@ -1,0 +1,250 @@
+import ArcaeaCore
+@testable import ArcaeaData
+import Foundation
+import UIKit
+import XCTest
+
+final class ScoreHistoryIntegrationTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try FileManager.default.removeItem(at: root)
+    }
+
+    @MainActor
+    func testManualOCRDeletionAndRestoreReloadOneCommittedState() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        try app.saveScore(chart: chart, score: 9_000_000, judgments: nil, cleared: nil)
+        let first = try XCTUnwrap(app.scores[chart.id])
+        try app.saveScore(chart: chart, score: 9_800_000, judgments: nil, cleared: false, source: .ocr)
+        try app.deleteScore(chartId: chart.id)
+        XCTAssertEqual(app.history.map(\.source), [.delete, .ocr, .manual])
+        let preview = try app.previewHistoryRestore(historyID: XCTUnwrap(app.history.first?.id))
+        XCTAssertEqual(preview.diff.added.first?.score, 9_800_000)
+        try app.restoreHistory(preview)
+        XCTAssertEqual(app.scores[chart.id]?.value, 9_800_000)
+        XCTAssertEqual(app.scores[chart.id]?.cleared, false)
+        try assertCommitted(app)
+        let earlier = try app.previewHistoryRestore(historyID: app.history[2].id)
+        try app.restoreHistory(earlier)
+        XCTAssertEqual(app.scores[chart.id], first)
+        try assertCommitted(app)
+    }
+
+    @MainActor
+    func testNoOpSaveKeepsDatabaseTimestampInPublishedState() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        let external = try ScoreStore(databaseURL: databaseURL)
+        try external.save(chart: chart, score: 9_000_000, judgments: nil, cleared: true, updatedAt: 1)
+        try app.refreshLocalState()
+        let original = app.scores[chart.id]
+        try app.saveScore(chart: chart, score: 9_000_000, judgments: nil, cleared: true)
+        XCTAssertEqual(app.scores[chart.id], original)
+        XCTAssertEqual(app.scores[chart.id]?.updatedAt, 1)
+        XCTAssertEqual(app.history.count, 1)
+        try assertCommitted(app)
+    }
+
+    @MainActor
+    func testStaleRestoreRefreshesScoresPlansAndHistoryBeforeReportingError() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        try app.saveScore(chart: chart, score: 9_000_000, judgments: nil, cleared: false)
+        let preview = try app.previewHistoryRestore(historyID: XCTUnwrap(app.history.first?.id))
+        let external = try ScoreStore(databaseURL: databaseURL)
+        try external.save(chart: chart, score: 9_800_000, judgments: nil, cleared: true, updatedAt: 123)
+        try external.setFavorite(chartID: chart.id, favorite: true, updatedAt: 124)
+        XCTAssertThrowsError(try app.restoreHistory(preview)) { error in
+            guard let storeError = error as? ScoreStore.StoreError, case .stalePreview = storeError else {
+                return XCTFail("Unexpected error \(error)")
+            }
+        }
+        XCTAssertEqual(app.scores[chart.id]?.value, 9_800_000)
+        XCTAssertEqual(app.plans[chart.id]?.favorite, true)
+        try assertCommitted(app)
+        let fresh = try app.previewHistoryRestore(historyID: preview.historyID)
+        XCTAssertEqual(fresh.diff.deleted.first?.score, 9_800_000)
+        try app.restoreHistory(fresh)
+        XCTAssertTrue(app.scores.isEmpty)
+        XCTAssertEqual(app.plans[chart.id]?.favorite, true)
+    }
+
+    @MainActor
+    func testNormalRestorePreservesFreshPlansAndIndependentEditingFields() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        try app.saveScore(chart: chart, score: 9_000_000, judgments: nil, cleared: false)
+        let preview = try app.previewHistoryRestore(historyID: XCTUnwrap(app.history.first?.id))
+        let external = try ScoreStore(databaseURL: databaseURL)
+        try external.setTarget(chart: chart, score: 9_800_000, updatedAt: 1)
+        try app.setFavorite(chart: chart, favorite: true)
+        XCTAssertEqual(app.plans[chart.id]?.targetScore, 9_800_000)
+        try external.setFavorite(chartID: chart.id, favorite: false, updatedAt: 2)
+        try app.setTarget(chart: chart, targetGrade: "EX+")
+        XCTAssertEqual(app.plans[chart.id]?.favorite, false)
+        try app.restoreHistory(preview)
+        XCTAssertEqual(app.plans[chart.id]?.targetGrade, "EX+")
+        XCTAssertTrue(app.scores.isEmpty)
+        try assertCommitted(app)
+        try app.clearTarget(chartID: chart.id)
+        XCTAssertNil(app.plans[chart.id])
+        try app.setFavorite(chart: chart, favorite: true)
+        try app.clearPlan(chartID: chart.id)
+        XCTAssertNil(app.plans[chart.id])
+    }
+
+    @MainActor
+    func testTargetValidationResolvesCurrentCatalogInsteadOfStaleDetailChart() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        let stale = Chart(id: chart.id, songId: chart.songId, difficulty: chart.difficulty, level: chart.level,
+                          constant: chart.constant, notes: chart.notes + 100, version: chart.version, variant: chart.variant)
+        XCTAssertThrowsError(try app.setTarget(chart: stale, targetScore: 10_000_000 + chart.notes + 1))
+        XCTAssertNil(app.plans[chart.id])
+        try app.setTarget(chart: stale, targetScore: 10_000_000 + chart.notes)
+        XCTAssertEqual(app.plans[chart.id]?.targetScore, 10_000_000 + chart.notes)
+    }
+
+    @MainActor
+    func testFullBackupRestoreUndoUnknownRawRecordsAndColdReopen() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        let original = ScoreRecord(chartID: chart.id, score: 9_000_000, updatedAt: 10,
+                                   pure: 10, shinyPure: 3, far: 2, lost: 1, cleared: false)
+        let unknown = ScoreRecord(chartID: 999_999, score: 10_001_000, updatedAt: 11, pure: 87, cleared: nil)
+        let originalPlan = ChartPlan(favorite: true, targetGrade: "EX", updatedAt: 12)
+        let originalData = try JSONEncoder().encode(ScoreBackup(scores: [original, unknown], plans: [
+            ChartPlanRecord(chartID: chart.id, plan: originalPlan)
+        ]))
+        try app.restoreBackup(app.previewBackupRestore(data: originalData))
+        let exported = try app.exportBackup()
+        let replacement = try JSONEncoder().encode(ScoreBackup(scores: [], plans: [
+            ChartPlanRecord(chartID: 999_999, plan: ChartPlan(favorite: true, updatedAt: 20))
+        ]))
+        let preview = try app.previewBackupRestore(data: replacement)
+        XCTAssertEqual(preview.diff.deleted.count, 2)
+        XCTAssertEqual(Set(preview.changedPlanIDs), Set([chart.id, 999_999]))
+        try app.restoreBackup(preview)
+        XCTAssertTrue(app.scores.isEmpty)
+        XCTAssertNil(app.plans[chart.id])
+        let undo = try app.previewHistoryRestore(historyID: XCTUnwrap(app.history.first?.id))
+        XCTAssertTrue(undo.restoresPlans)
+        try app.restoreHistory(undo)
+        XCTAssertEqual(app.plans[chart.id], originalPlan)
+        XCTAssertNil(app.plans[999_999])
+        let raw = try JSONDecoder().decode(ScoreBackup.self, from: app.exportBackup())
+        XCTAssertEqual(raw.scores, [original, unknown])
+        XCTAssertEqual(raw.plans.first?.plan, originalPlan)
+        XCTAssertEqual(try JSONDecoder().decode(ScoreBackup.self, from: exported), raw)
+        let reopened = try await makeApp()
+        XCTAssertEqual(reopened.scores, app.scores)
+        XCTAssertEqual(reopened.plans, app.plans)
+        XCTAssertEqual(reopened.history, app.history)
+        try assertCommitted(reopened)
+        let imageURL = try await reopened.generateBest50Image()
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let image = try XCTUnwrap(UIImage(contentsOfFile: imageURL.path))
+        XCTAssertEqual(image.size.width, 2_200)
+        XCTAssertEqual(reopened.localBest.entries.first?.record, original.localScore)
+    }
+
+    @MainActor
+    func testFullRestoreRejectsChangedPlansAndRefreshesVisibleState() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        let data = try JSONEncoder().encode(ScoreBackup(scores: [], plans: []))
+        let preview = try app.previewBackupRestore(data: data)
+        let external = try ScoreStore(databaseURL: databaseURL)
+        try external.setFavorite(chartID: chart.id, favorite: true, updatedAt: 1)
+        XCTAssertThrowsError(try app.restoreBackup(preview))
+        XCTAssertEqual(app.plans[chart.id]?.favorite, true)
+        try assertCommitted(app)
+    }
+
+    @MainActor
+    func testFileImportAcceptsValidJSONRejectsOverflowAndCancellationWithoutWriting() async throws {
+        let app = try await makeApp()
+        let data = try JSONEncoder().encode(ScoreBackup(scores: [], plans: []))
+        let file = root.appendingPathComponent("backup.json")
+        try data.write(to: file)
+        let preview = try app.previewBackupRestore(fileURL: file)
+        XCTAssertTrue(preview.backup.scores.isEmpty)
+        var exactLimit = data
+        exactLimit.append(Data(repeating: 32, count: ScoreBackup.maximumBytes - data.count))
+        try exactLimit.write(to: file)
+        XCTAssertTrue(try app.previewBackupRestore(fileURL: file).backup.scores.isEmpty)
+        try Data(repeating: 32, count: ScoreBackup.maximumBytes + 1).write(to: file)
+        XCTAssertThrowsError(try app.previewBackupRestore(fileURL: file)) { error in
+            guard let storeError = error as? ScoreStore.StoreError, case .backupTooLarge = storeError else {
+                return XCTFail("Unexpected error \(error)")
+            }
+        }
+        let cancelled = Task { @MainActor in try app.previewBackupRestore(fileURL: file) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled import should fail")
+        } catch is CancellationError {
+        }
+        XCTAssertTrue(app.scores.isEmpty)
+        XCTAssertTrue(app.history.isEmpty)
+        try FileManager.default.removeItem(at: file)
+    }
+
+    func testHistoryDisplayRetainsRawPartialJudgmentsAndClearState() {
+        let record = ScoreRecord(chartID: 999_999, score: 10_000_100, updatedAt: 55,
+                                 pure: 100, shinyPure: nil, far: 2, lost: nil, cleared: false)
+        XCTAssertNil(record.localScore.judgments)
+        XCTAssertEqual(HistoryRecordPresentation.partialJudgments(record), ["Pure 100", "大 Pure 未记录", "Far 2", "Lost 未记录"])
+        XCTAssertEqual(HistoryRecordPresentation.clearText(record), "未通关")
+        XCTAssertEqual(HistoryRecordPresentation.clearText(ScoreRecord(chartID: 1, score: 0, updatedAt: 0)), "通关状态未知")
+    }
+
+    private var databaseURL: URL { root.appendingPathComponent("scores.db") }
+
+    @MainActor
+    private func makeApp() async throws -> AppStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HistoryOfflineProtocol.self]
+        let app = AppStore(
+            catalogRepository: CatalogRepository(baselineDatabaseURL: root.appendingPathComponent("baseline.db"),
+                                                 syncRoot: root.appendingPathComponent("catalog")),
+            scoresDatabaseURL: databaseURL,
+            coverCache: CoverImageCache(cacheDirectory: root.appendingPathComponent("covers"),
+                                        session: URLSession(configuration: configuration)),
+            catalogSync: CatalogSync(syncRoot: root.appendingPathComponent("catalog"), sessionConfiguration: configuration)
+        )
+        await app.load()
+        await app.catalogCheckTask?.value
+        XCTAssertEqual(app.catalogState, .ready)
+        XCTAssertEqual(app.scoresState, .ready)
+        return app
+    }
+
+    @MainActor
+    private func assertCommitted(_ app: AppStore) throws {
+        let disk = try ScoreStore(databaseURL: databaseURL).readState()
+        XCTAssertEqual(app.scores, disk.scores)
+        XCTAssertEqual(app.plans, disk.plans)
+        XCTAssertEqual(app.history, disk.history)
+        let expected = LocalBest.from(songs: app.snapshot.songs, scores: disk.scores)
+        XCTAssertEqual(app.localBest.entries, expected.entries)
+        XCTAssertEqual(app.localBest.b50, expected.b50)
+        XCTAssertEqual(app.localBest.b10, expected.b10)
+        XCTAssertEqual(app.localBest.estimatedPtt, expected.estimatedPtt)
+    }
+}
+
+private final class HistoryOfflineProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
+}

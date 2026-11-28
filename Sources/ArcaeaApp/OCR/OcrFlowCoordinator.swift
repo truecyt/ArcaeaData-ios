@@ -366,7 +366,7 @@ final class OcrFlowCoordinator: ObservableObject {
             return
         }
         do {
-            try store.saveScore(chart: match.chart, score: verified.value, judgments: verified.judgments, cleared: verified.cleared)
+            try store.saveScore(chart: match.chart, score: verified.value, judgments: verified.judgments, cleared: verified.cleared, source: .ocr)
             finish()
         } catch {
             notice = error.localizedDescription
