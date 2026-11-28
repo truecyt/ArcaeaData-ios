@@ -9,11 +9,12 @@ import XCTest
 @MainActor
 final class OcrClipboardImportTests: XCTestCase {
     func testImportsImageAfterTextAndUsesFirstImage() async throws {
-        let imported = try await importClipboard(items: [
-            [UTType.utf8PlainText.identifier: "#arcaea"],
-            [UTType.image.identifier: image(width: 40, height: 20)],
-            [UTType.image.identifier: image(width: 16, height: 8)]
-        ])
+        let imagePasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: imagePasteboard.name) }
+        imagePasteboard.images = [image(width: 40, height: 20), image(width: 16, height: 8)]
+        let imported = try await importClipboard(
+            items: [[UTType.utf8PlainText.identifier: "#arcaea"]] + imagePasteboard.items
+        )
 
         XCTAssertEqual(imported.pixelWidth, 40)
         XCTAssertEqual(imported.pixelHeight, 20)
@@ -60,19 +61,17 @@ final class OcrClipboardImportTests: XCTestCase {
             UIPasteboard.general.items = previousItems
         }
         UIPasteboard.general.items = items
+        coordinator.importClipboard()
+
+        XCTAssertTrue(coordinator.isImporting, coordinator.notice ?? "Image import did not start")
+        guard coordinator.isImporting else {
+            return try XCTUnwrap(coordinator.imported)
+        }
         let prepared = expectation(description: "Clipboard image reaches the OCR editor")
         let subscription = coordinator.$imported.compactMap { $0 }.first().sink { _ in
             prepared.fulfill()
         }
         defer { subscription.cancel() }
-
-        coordinator.importClipboard()
-
-        XCTAssertTrue(coordinator.isImporting, coordinator.notice ?? "Image import did not start")
-        guard coordinator.isImporting else {
-            prepared.fulfill()
-            return try XCTUnwrap(coordinator.imported)
-        }
         await fulfillment(of: [prepared], timeout: 5)
         XCTAssertNil(coordinator.notice)
         return try XCTUnwrap(coordinator.imported)
