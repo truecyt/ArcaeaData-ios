@@ -65,11 +65,11 @@ final class ScoreStoreTests: XCTestCase {
         ])
     }
 
-    func testNewDatabaseUsesVersionThreeAndWAL() throws {
+    func testNewDatabaseUsesVersionFourAndWAL() throws {
         let url = try temporaryDatabaseURL()
         _ = try ScoreStore(databaseURL: url)
         let database = try SQLiteDatabase(path: url.path, readOnly: true)
-        XCTAssertEqual(try database.userVersion, 3)
+        XCTAssertEqual(try database.userVersion, 4)
         XCTAssertEqual(try database.query("PRAGMA journal_mode") { $0.string("journal_mode") }, ["wal"])
     }
 
@@ -89,7 +89,7 @@ final class ScoreStoreTests: XCTestCase {
         XCTAssertEqual(try store.allScores(), [
             1: LocalScore(value: 10_000_100, judgments: nil, cleared: nil, updatedAt: 5_000_000_000),
         ])
-        XCTAssertEqual(try database.userVersion, 3)
+        XCTAssertEqual(try database.userVersion, 4)
         XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [100])
         let judgments = Judgments(pure: 100, shinyPure: 100, far: 0, lost: 0)
         try store.save(chart: makeChart(id: 1), score: 10_000_100, judgments: judgments, cleared: true, updatedAt: 6_000_000_000)
@@ -99,10 +99,10 @@ final class ScoreStoreTests: XCTestCase {
     func testRefusesToDowngradeNewerDatabase() throws {
         let url = try temporaryDatabaseURL()
         let database = try SQLiteDatabase(path: url.path, readOnly: false)
-        try database.execute("PRAGMA user_version = 4")
+        try database.execute("PRAGMA user_version = 5")
 
         XCTAssertThrowsError(try ScoreStore(databaseURL: url))
-        XCTAssertEqual(try database.userVersion, 4)
+        XCTAssertEqual(try database.userVersion, 5)
     }
 
     private func temporaryDatabaseURL() throws -> URL {

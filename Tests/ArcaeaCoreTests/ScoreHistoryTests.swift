@@ -1,0 +1,291 @@
+import Foundation
+import XCTest
+@testable import ArcaeaCore
+
+final class ScoreHistoryTests: XCTestCase {
+    func testHistoryStoresBeforeStateSourcesSummariesAndEmptyRestore() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        try save(store, id: 1, score: 9_000_000, time: 100)
+        try store.save(chart: chart(1), score: 9_100_000, judgments: nil, cleared: false,
+                       updatedAt: 200, source: .ocr, historyTimestamp: 201)
+        try store.delete(chartId: 1, historyTimestamp: 300)
+        let history = try store.history()
+        XCTAssertEqual(history.map(\.source), [.delete, .ocr, .manual])
+        XCTAssertEqual(history.map(\.createdAt), [300, 201, 100])
+        XCTAssertEqual(history.map(\.summary), [
+            ScoreChangeSummary(added: 0, modified: 0, deleted: 1),
+            ScoreChangeSummary(added: 0, modified: 1, deleted: 0),
+            ScoreChangeSummary(added: 1, modified: 0, deleted: 0),
+        ])
+        let preview = try store.previewRestore(historyID: history[0].id)
+        XCTAssertEqual(preview.diff.added.map(\.chartID), [1])
+        try store.restore(preview, historyTimestamp: 400)
+        XCTAssertEqual(try store.allScores()[1]?.value, 9_100_000)
+        let empty = try store.previewRestore(historyID: history[2].id)
+        XCTAssertEqual(empty.diff.deleted.map(\.chartID), [1])
+        try store.restore(empty, historyTimestamp: 500)
+        XCTAssertTrue(try store.allScores().isEmpty)
+        XCTAssertEqual(try store.history().first?.source, .historyRestore)
+        let undo = try store.previewRestore(historyID: XCTUnwrap(try store.history().first?.id))
+        try store.restore(undo)
+        XCTAssertEqual(try store.allScores()[1]?.cleared, false)
+    }
+
+    func testV3UpgradePreservesRawPartialJudgmentsUnknownIDAndClearStatesAcrossReopen() throws {
+        let url = try temporaryURL()
+        let database = try SQLiteDatabase(path: url.path, readOnly: false)
+        try database.execute("""
+            CREATE TABLE scores (chart_id INTEGER PRIMARY KEY, score INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                pure INTEGER, shiny_pure INTEGER, far INTEGER, lost INTEGER, cleared INTEGER DEFAULT 1)
+            """)
+        try database.execute("INSERT INTO scores VALUES (999999, 10000999, 123, 999, NULL, NULL, NULL, NULL)")
+        try database.execute("PRAGMA user_version = 3")
+        do {
+            let store = try ScoreStore(databaseURL: url)
+            try store.delete(chartId: 999999)
+            let preview = try store.previewRestore(historyID: XCTUnwrap(try store.history().first?.id))
+            try store.restore(preview)
+            let backup = try store.decodeBackup(store.encodeBackup())
+            XCTAssertEqual(backup.scores.first?.pure, 999)
+            XCTAssertNil(backup.scores.first?.shinyPure)
+        }
+        let reopened = try ScoreStore(databaseURL: url)
+        XCTAssertEqual(try reopened.allScores()[999999]?.value, 10_000_999)
+        XCTAssertNil(try reopened.allScores()[999999]?.cleared)
+        XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [999])
+        XCTAssertEqual(try database.userVersion, 4)
+    }
+
+    func testStaleScorePreviewRejectedButIndependentPlanEditSurvivesNormalRestore() throws {
+        let url = try temporaryURL()
+        let store = try ScoreStore(databaseURL: url)
+        let second = try ScoreStore(databaseURL: url)
+        try save(store, id: 1, score: 9_000_000, time: 1)
+        let id = try XCTUnwrap(store.history().first?.id)
+        let stale = try store.previewRestore(historyID: id)
+        try save(second, id: 2, score: 9_200_000, time: 2)
+        XCTAssertThrowsError(try store.restore(stale))
+        let fresh = try store.previewRestore(historyID: id)
+        try second.setFavorite(chartID: 1, favorite: true, updatedAt: 3)
+        try store.restore(fresh)
+        XCTAssertTrue(try store.allScores().isEmpty)
+        XCTAssertEqual(try store.allPlans()[1]?.favorite, true)
+    }
+
+    func testV2PartialJudgmentsSurviveBackupRestore() throws {
+        let url = try temporaryURL()
+        let database = try SQLiteDatabase(path: url.path, readOnly: false)
+        try database.execute("""
+            CREATE TABLE scores (chart_id INTEGER PRIMARY KEY, score INTEGER NOT NULL, updated_at INTEGER NOT NULL, pure INTEGER)
+            """)
+        try database.execute("INSERT INTO scores VALUES (999999, 10000100, 5000000000, 100)")
+        try database.execute("PRAGMA user_version = 2")
+        let store = try ScoreStore(databaseURL: url)
+        let backup = try store.encodeBackup()
+        try store.delete(chartId: 999999)
+        try store.restoreBackup(store.previewBackupRestore(data: backup))
+        let records = try store.decodeBackup(store.encodeBackup()).scores
+        XCTAssertEqual(records, [ScoreRecord(chartID: 999999, score: 10_000_100,
+                                             updatedAt: 5_000_000_000, pure: 100)])
+        XCTAssertNil(try store.allScores()[999999]?.judgments)
+    }
+
+    func testNoOpsAndRejectedOperationsDoNotConsumeHistoryAndRetentionIsTwenty() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        try store.delete(chartId: 999)
+        XCTAssertTrue(try store.history().isEmpty)
+        try save(store, id: 1, score: 9_000_000, time: 1)
+        try save(store, id: 1, score: 9_000_000, time: 2)
+        XCTAssertEqual(try store.history().count, 1)
+        XCTAssertEqual(try store.allScores()[1]?.updatedAt, 1)
+        XCTAssertThrowsError(try save(store, id: 2, score: -1, time: 2))
+        XCTAssertEqual(try store.history().count, 1)
+        for time in 2...25 { try save(store, id: 1, score: 9_000_000 + time, time: Int64(time)) }
+        XCTAssertEqual(try store.history().count, 20)
+        XCTAssertEqual(try store.history().last?.createdAt, 6)
+    }
+
+    func testSameScoreWithChangedClearOrJudgmentsCreatesHistory() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        try store.save(chart: chart(1), score: 10_000_100, judgments: nil, cleared: nil, updatedAt: 1)
+        try store.save(chart: chart(1), score: 10_000_100, judgments: nil, cleared: false, updatedAt: 2)
+        let judgments = Judgments(pure: 100, shinyPure: 100, far: 0, lost: 0)
+        try store.save(chart: chart(1), score: 10_000_100, judgments: judgments, cleared: false, updatedAt: 3)
+        XCTAssertEqual(try store.history().count, 3)
+        XCTAssertEqual(try store.history().first?.summary.modified, 1)
+    }
+
+    func testNoOpHistoryAndBackupRestoresPreserveHistoryAndPreview() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        try save(store, id: 1, score: 9_000_000, time: 1)
+        let emptyID = try XCTUnwrap(store.history().first?.id)
+        try store.delete(chartId: 1)
+        let before = try store.readState()
+        let empty = try store.previewRestore(historyID: emptyID)
+        try store.restore(empty)
+        try store.restore(empty)
+        try store.restoreBackup(store.previewBackupRestore(data: store.encodeBackup()))
+        XCTAssertEqual(try store.readState(), before)
+    }
+
+    func testPreviewCannotBeUsedAgainstAnotherDatabaseWithMatchingRevision() throws {
+        let first = try ScoreStore(databaseURL: temporaryURL())
+        let second = try ScoreStore(databaseURL: temporaryURL())
+        try save(first, id: 1, score: 9_000_000, time: 1)
+        try save(second, id: 2, score: 9_000_000, time: 1)
+        let preview = try first.previewRestore(historyID: XCTUnwrap(first.history().first?.id))
+        XCTAssertThrowsError(try second.restore(preview))
+        let backupPreview = try first.previewBackupRestore(data: first.encodeBackup())
+        XCTAssertThrowsError(try second.restoreBackup(backupPreview))
+        XCTAssertEqual(try second.allScores().keys.sorted(), [2])
+    }
+
+    func testBackupUndoRejectsInterveningPlanEditsAndReopenedHistoryIsRestorable() throws {
+        let url = try temporaryURL()
+        do {
+            let store = try ScoreStore(databaseURL: url)
+            let empty = try store.encodeBackup()
+            try save(store, id: 1, score: 9_000_000, time: 1)
+            try store.setFavorite(chartID: 999999, favorite: true, updatedAt: 1)
+            try store.restoreBackup(store.previewBackupRestore(data: empty))
+        }
+        let reopened = try ScoreStore(databaseURL: url)
+        let state = try reopened.readState()
+        XCTAssertTrue(state.scores.isEmpty)
+        XCTAssertTrue(state.plans.isEmpty)
+        XCTAssertEqual(state.history.first?.source, .backupRestore)
+        let id = try XCTUnwrap(state.history.first?.id)
+        let preview = try reopened.previewRestore(historyID: id)
+        try reopened.setFavorite(chartID: 2, favorite: true, updatedAt: 2)
+        XCTAssertThrowsError(try reopened.restore(preview))
+        try reopened.restore(reopened.previewRestore(historyID: id))
+        XCTAssertEqual(try reopened.allPlans().keys.sorted(), [999999])
+        XCTAssertEqual(try reopened.allScores()[1]?.value, 9_000_000)
+    }
+
+    func testBackupPreservesAllClearStatesAndHistoricalNoteCountWithoutCatalogValidation() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        let judgments = Judgments(pure: 999, shinyPure: 999, far: 0, lost: 0)
+        let oldChart = Chart(id: 999999, songId: 1, difficulty: .ftr, level: "9", constant: 9,
+                             notes: 999, version: "1", variant: nil)
+        try store.save(chart: oldChart, score: 10_000_999, judgments: judgments, cleared: true, updatedAt: 1)
+        try store.save(chart: chart(2), score: 9_000_000, judgments: nil, cleared: false, updatedAt: 2)
+        try store.save(chart: chart(3), score: 9_000_000, judgments: nil, cleared: nil, updatedAt: 3)
+        let original = try store.allScores()
+        let backup = try store.encodeBackup()
+        try store.delete(chartId: 999999)
+        try store.restore(store.previewRestore(historyID: XCTUnwrap(store.history().first?.id)))
+        XCTAssertEqual(try store.allScores(), original)
+        try store.delete(chartId: 999999)
+        try store.restoreBackup(store.previewBackupRestore(data: backup))
+        XCTAssertEqual(try store.allScores(), original)
+        XCTAssertEqual(try store.allScores()[999999]?.judgments, judgments)
+        XCTAssertThrowsError(try store.save(chart: chart(999999), score: 10_000_999,
+                                            judgments: judgments, cleared: true, updatedAt: 4))
+    }
+
+    func testBackupFailureRollsBackScoresPlansHistoryAndPreviewRevision() throws {
+        let url = try temporaryURL()
+        let store = try ScoreStore(databaseURL: url)
+        try save(store, id: 2, score: 9_200_000, time: 1)
+        try store.setFavorite(chartID: 2, favorite: true, updatedAt: 1)
+        let backup = try store.encodeBackup()
+        try store.delete(chartId: 2)
+        try store.removePlan(chartID: 2)
+        try save(store, id: 1, score: 9_000_000, time: 2)
+        try store.setFavorite(chartID: 1, favorite: true, updatedAt: 2)
+        let before = try store.readState()
+        let preview = try store.previewBackupRestore(data: backup)
+        let database = try SQLiteDatabase(path: url.path, readOnly: false)
+        try database.execute("""
+            CREATE TRIGGER fail_plan BEFORE INSERT ON chart_plans BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+            """)
+        XCTAssertThrowsError(try store.restoreBackup(preview))
+        XCTAssertEqual(try store.readState(), before)
+        try database.execute("DROP TRIGGER fail_plan")
+        try store.restoreBackup(preview)
+        XCTAssertEqual(try store.allScores().keys.sorted(), [2])
+        XCTAssertEqual(try store.allPlans().keys.sorted(), [2])
+    }
+
+    func testHistoryFailureRollsBackScoresAndRevision() throws {
+        let url = try temporaryURL()
+        let store = try ScoreStore(databaseURL: url)
+        try save(store, id: 1, score: 9_000_000, time: 1)
+        let preview = try store.previewRestore(historyID: XCTUnwrap(store.history().first?.id))
+        let database = try SQLiteDatabase(path: url.path, readOnly: false)
+        try database.execute("""
+            CREATE TRIGGER fail_write BEFORE INSERT ON scores BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+            """)
+        XCTAssertThrowsError(try save(store, id: 2, score: 9_200_000, time: 2))
+        XCTAssertEqual(try store.history().count, 1)
+        XCTAssertEqual(try store.allScores().count, 1)
+        try store.restore(preview)
+        XCTAssertTrue(try store.allScores().isEmpty)
+    }
+
+    func testBackupRestoreUndoIncludesPlansAndBackupPreviewGuardsPlanChanges() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        try save(store, id: 1, score: 9_000_000, time: 1)
+        try store.setFavorite(chartID: 1, favorite: true, updatedAt: 1)
+        let data = try store.encodeBackup()
+        try store.delete(chartId: 1)
+        try store.setFavorite(chartID: 1, favorite: false, updatedAt: 2)
+        let preview = try store.previewBackupRestore(data: data)
+        try store.setFavorite(chartID: 2, favorite: true, updatedAt: 3)
+        XCTAssertThrowsError(try store.restoreBackup(preview))
+        try store.restoreBackup(store.previewBackupRestore(data: data))
+        XCTAssertEqual(try store.allScores()[1]?.value, 9_000_000)
+        XCTAssertEqual(try store.allPlans().keys.sorted(), [1])
+        let undo = try store.previewRestore(historyID: XCTUnwrap(store.history().first?.id))
+        XCTAssertTrue(undo.restoresPlans)
+        try store.restore(undo)
+        XCTAssertTrue(try store.allScores().isEmpty)
+        XCTAssertEqual(try store.allPlans().keys.sorted(), [2])
+    }
+
+    func testBackupRejectsInvalidFormatFutureVersionDuplicateIDsAndInvalidValues() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        let original = try store.encodeBackup()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        object["schemaVersion"] = 2
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
+        object["schemaVersion"] = 1
+        object["format"] = "other"
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
+        object["format"] = "dev.chartarchive.arcaea.local-backup"
+        let record: [String: Any] = ["chartID": 1, "score": 10, "updatedAt": 0]
+        object["scores"] = [record, record]
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
+        object["scores"] = [["chartID": 1, "score": -1, "updatedAt": 0]]
+        XCTAssertThrowsError(try store.previewBackupRestore(data: JSONSerialization.data(withJSONObject: object)))
+        object["scores"] = []
+        object["plans"] = [["chartID": 1, "plan": ["favorite": true, "targetScore": 10,
+                                                   "targetGrade": "EX", "updatedAt": 0]]]
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
+        let plan: [String: Any] = ["chartID": 1, "plan": ["favorite": true, "updatedAt": 0]]
+        object["plans"] = [plan, plan]
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
+        object["plans"] = []
+        object["scores"] = (0...ScoreBackup.maximumRecords).map { ["chartID": $0, "score": 0, "updatedAt": 0] }
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
+        XCTAssertThrowsError(try store.decodeBackup(Data(repeating: 32, count: ScoreBackup.maximumBytes + 1)))
+        XCTAssertTrue(try store.history().isEmpty)
+    }
+
+    private func save(_ store: ScoreStore, id: Int, score: Int, time: Int64) throws {
+        try store.save(chart: chart(id), score: score, judgments: nil, cleared: true,
+                       updatedAt: time, historyTimestamp: time)
+    }
+
+    private func chart(_ id: Int) -> Chart {
+        Chart(id: id, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 100, version: "1", variant: nil)
+    }
+
+    private func temporaryURL() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        return directory.appendingPathComponent("scores.db")
+    }
+}

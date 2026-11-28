@@ -106,8 +106,8 @@ public final class SQLiteDatabase {
         return rows
     }
 
-    public func transaction<T>(_ body: () throws -> T) throws -> T {
-        try execute("BEGIN TRANSACTION")
+    public func transaction<T>(immediate: Bool = false, _ body: () throws -> T) throws -> T {
+        try execute(immediate ? "BEGIN IMMEDIATE" : "BEGIN TRANSACTION")
         do {
             let value = try body()
             try execute("COMMIT")
