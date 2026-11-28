@@ -71,7 +71,7 @@ final class OcrClipboardImportTests: XCTestCase {
         XCTAssertTrue(coordinator.isImporting, coordinator.notice ?? "Image import did not start")
         guard coordinator.isImporting else {
             prepared.fulfill()
-            throw XCTUnwrap(coordinator.imported)
+            return try XCTUnwrap(coordinator.imported)
         }
         await fulfillment(of: [prepared], timeout: 5)
         XCTAssertNil(coordinator.notice)
