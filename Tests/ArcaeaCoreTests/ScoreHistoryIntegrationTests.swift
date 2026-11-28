@@ -39,6 +39,58 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testScoreEditorForwardsManualAndOCRSourcesWithRecoverableFullRecords() async throws {
+        let app = try await makeApp()
+        let song = try XCTUnwrap(app.snapshot.songs.first)
+        let chart = try XCTUnwrap(song.charts.first)
+        var draft = ScoreDraft(record: nil, notes: chart.notes)
+        draft.score = "10000003"
+        draft.far = "0"
+        draft.lost = "0"
+        draft.shinyPure = "3"
+        draft.clearStatus = .cleared
+        let manualEditor = ScoreEditorSheet(song: song, chart: chart, record: nil)
+        try manualEditor.saveDraft(draft, to: app)
+        let manual = try XCTUnwrap(app.scores[chart.id])
+        XCTAssertEqual(manual.value, 10_000_003)
+        XCTAssertEqual(manual.judgments, Judgments(pure: chart.notes, shinyPure: 3, far: 0, lost: 0))
+        XCTAssertEqual(manual.cleared, true)
+        XCTAssertEqual(app.history.first?.source, .manual)
+
+        let coordinator = OcrFlowCoordinator(store: app)
+        let correctedEditor = ScoreEditorSheet(song: song, chart: chart, record: manual, initialDraft: draft,
+            ocrActions: coordinator.scoreEditorActions(chartId: chart.id, reading: nil, reviewTitle: nil))
+        draft.score = "10000004"
+        draft.shinyPure = "4"
+        draft.clearStatus = .failed
+        try correctedEditor.saveDraft(draft, to: app)
+        let corrected = try XCTUnwrap(app.scores[chart.id])
+        XCTAssertEqual(corrected.value, 10_000_004)
+        XCTAssertEqual(corrected.judgments, Judgments(pure: chart.notes, shinyPure: 4, far: 0, lost: 0))
+        XCTAssertEqual(corrected.cleared, false)
+        XCTAssertEqual(app.history.map(\.source), [.ocr, .manual])
+        let beforeCorrection = try app.historyDetail(id: XCTUnwrap(app.history.first?.id))
+        XCTAssertEqual(beforeCorrection.scores.first?.localScore, manual)
+        try assertCommitted(app)
+
+        draft = ScoreDraft(record: nil, notes: chart.notes)
+        draft.score = "9800000"
+        try correctedEditor.saveDraft(draft, to: app)
+        XCTAssertEqual(app.scores[chart.id]?.value, 9_800_000)
+        XCTAssertNil(app.scores[chart.id]?.judgments)
+        XCTAssertNil(app.scores[chart.id]?.cleared)
+        XCTAssertEqual(app.history.map(\.source), [.ocr, .ocr, .manual])
+        let beforeUnknown = try app.historyDetail(id: XCTUnwrap(app.history.first?.id))
+        XCTAssertEqual(beforeUnknown.scores.first?.localScore, corrected)
+        try app.restoreHistory(app.previewHistoryRestore(historyID: beforeUnknown.version.id))
+        XCTAssertEqual(app.scores[chart.id], corrected)
+        let reopened = try await makeApp()
+        XCTAssertEqual(reopened.scores, app.scores)
+        XCTAssertEqual(reopened.history, app.history)
+        try assertCommitted(reopened)
+    }
+
+    @MainActor
     func testNoOpSaveKeepsDatabaseTimestampInPublishedState() async throws {
         let app = try await makeApp()
         let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)

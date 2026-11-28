@@ -70,7 +70,7 @@ struct PracticeGoalDraft {
         futureClear = PracticeFutureClear(record: record)
     }
 
-    func validatedPlan(chart: Chart?) throws -> ChartPlan {
+    func validatedPlan(chart: Chart?, locale: Locale = .current) throws -> ChartPlan {
         let plan: ChartPlan
         switch kind {
         case .score:
@@ -82,7 +82,9 @@ struct PracticeGoalDraft {
         case .grade:
             plan = ChartPlan(favorite: favorite, targetGrade: grade)
         case .rating:
-            guard let rating = Double(ratingText.trimmingCharacters(in: .whitespacesAndNewlines)),
+            let text = ratingText.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+            guard let rating = Double(text),
                   rating.isFinite, rating >= 0 else { throw PracticeDraftError.invalidRating }
             plan = ChartPlan(favorite: favorite, targetRating: rating)
         }

@@ -12,7 +12,7 @@ final class PracticeGoalEditingTests: XCTestCase {
         XCTAssertEqual(plan.targetScore, 9_900_000)
         XCTAssertNil(plan.targetGrade)
         XCTAssertNil(plan.targetRating)
-        for text in ["", "9.5", "1e7", "-1", "999999999999999999999999"] {
+        for text in ["", "9.5", "9,5", "1e7", "-1", "999999999999999999999999"] {
             draft.scoreText = text
             XCTAssertThrowsError(try draft.validatedPlan(chart: chart))
         }
@@ -45,6 +45,54 @@ final class PracticeGoalEditingTests: XCTestCase {
         }
         draft.ratingText = "0"
         XCTAssertEqual(try draft.validatedPlan(chart: chart).targetRating, 0)
+    }
+
+    func testRatingDraftAcceptsLocaleDecimalSeparatorAndCanonicalDotInput() throws {
+        for identifier in ["fr_FR", "de_DE", "en_US"] {
+            let locale = Locale(identifier: identifier)
+            var draft = PracticeGoalDraft(plan: ChartPlan(favorite: true, targetRating: 10.2), record: nil)
+            XCTAssertEqual(try draft.validatedPlan(chart: chart, locale: locale).targetRating, 10.2)
+            let localized = identifier == "en_US" ? "10.2" : "10,2"
+            for text in [localized, "10.2", " \(localized)\n"] {
+                draft.ratingText = text
+                let plan = try draft.validatedPlan(chart: chart, locale: locale)
+                XCTAssertEqual(plan.targetRating, 10.2, "\(identifier) \(text)")
+                XCTAssertTrue(plan.favorite)
+                XCTAssertNil(plan.targetScore)
+                XCTAssertNil(plan.targetGrade)
+            }
+            draft.ratingText = "0"
+            XCTAssertEqual(try draft.validatedPlan(chart: chart, locale: locale).targetRating, 0)
+        }
+    }
+
+    func testRatingDraftRejectsIncompleteNonfiniteAndNegativeLocalizedInput() {
+        for identifier in ["fr_FR", "en_US"] {
+            var draft = PracticeGoalDraft(plan: ChartPlan(targetRating: 10.2), record: nil)
+            for text in ["", " ", ".", ",", "1e", "10.2abc", "10,2abc", "10,2.0", "10,2,0", "10.2.0", "10 2",
+                         "NaN", "nan", "inf", "Infinity", "1e999", "-1", "-0,1", "-0.1"] {
+                draft.ratingText = text
+                XCTAssertThrowsError(try draft.validatedPlan(chart: chart, locale: Locale(identifier: identifier)),
+                                     "\(identifier) \(text)")
+            }
+        }
+        var draft = PracticeGoalDraft(plan: ChartPlan(targetRating: 10.2), record: nil)
+        draft.ratingText = "10,2"
+        XCTAssertThrowsError(try draft.validatedPlan(chart: chart, locale: Locale(identifier: "en_US")))
+    }
+
+    func testLocalizedRatingDraftPreservesTheoreticalLimitValidation() throws {
+        var draft = PracticeGoalDraft(plan: ChartPlan(targetRating: 10.2), record: nil)
+        let locale = Locale(identifier: "fr_FR")
+        draft.ratingText = "12,2"
+        XCTAssertEqual(try draft.validatedPlan(chart: chart, locale: locale).targetRating, 12.2)
+        draft.ratingText = "12,200001"
+        XCTAssertThrowsError(try draft.validatedPlan(chart: chart, locale: locale)) { error in
+            guard let draftError = error as? PracticeDraftError,
+                  case .goal(.exceedsTheoreticalMaximum) = draftError else {
+                return XCTFail("Unexpected error \(error)")
+            }
+        }
     }
 
     func testChangingTargetKindPersistsExactlyOneTarget() throws {

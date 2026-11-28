@@ -183,10 +183,15 @@ struct ScoreEditorSheet: View {
         }
     }
 
+    func saveDraft(_ draft: ScoreDraft, to store: AppStore) throws {
+        let value = try draft.validatedScore()
+        try store.saveScore(chart: chart, score: value.value, judgments: value.judgments, cleared: value.cleared,
+                            source: ocrActions == nil ? .manual : .ocr)
+    }
+
     private func save() {
         do {
-            let value = try draft.validatedScore()
-            try store.saveScore(chart: chart, score: value.value, judgments: value.judgments, cleared: value.cleared)
+            try saveDraft(draft, to: store)
             if let ocrActions { ocrActions.saved() }
             else { dismiss() }
         } catch {
