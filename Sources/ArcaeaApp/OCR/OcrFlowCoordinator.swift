@@ -198,8 +198,11 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importClipboard() {
-        guard let image = UIPasteboard.general.image else {
-            notice = "剪贴板中没有图片。"
+        let pasteboard = UIPasteboard.general
+        guard let image = pasteboard.images?.first else {
+            notice = pasteboard.hasStrings
+                ? "剪贴板里只有文字，没有结算图片。请在游戏分享菜单中点复制后重试，或先把图片保存到相册。"
+                : "剪贴板中没有图片。请在游戏分享菜单中点复制后重试，或从相册导入。"
             return
         }
         importUIKitImage(image, suggestedName: "clipboard.jpg")

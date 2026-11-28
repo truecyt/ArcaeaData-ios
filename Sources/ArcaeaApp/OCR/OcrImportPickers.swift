@@ -24,7 +24,7 @@ struct OcrImportView: View {
                     }
                     .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
                     Button(action: coordinator.importClipboard) {
-                        Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                        Label("从剪贴板导入图片", systemImage: "doc.on.clipboard")
                     }
                     Button {
                         coordinator.showsFileImporter = true
@@ -32,7 +32,7 @@ struct OcrImportView: View {
                         Label("从文件导入", systemImage: "folder")
                     }
                 } footer: {
-                    Text("支持单张 16 MB 以内的图片。导入后可调整曲名、等级、分数、Far 和 Lost 五个识别区域。")
+                    Text("在游戏分享菜单中点复制，再回到这里从剪贴板导入。也支持相册、相机和文件中的单张 16 MB 以内图片。导入后可调整曲名、等级、分数、Far 和 Lost 五个识别区域。")
                 }
                 .disabled(coordinator.isImporting)
                 .listRowBackground(Ink.color(Ink.surface))
