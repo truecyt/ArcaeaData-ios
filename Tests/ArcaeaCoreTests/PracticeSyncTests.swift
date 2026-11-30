@@ -35,6 +35,25 @@ final class PracticeSyncTests: XCTestCase {
         XCTAssertEqual(plan.mergedPractice.object?["plans"]?.object?["web"]?.object?["target"]?.object?["createdAt"], .number(123))
     }
 
+    func testFirstPullPreservesAbsentFieldsWithoutRequiringUpload() throws {
+        let entries: [(String, Bool, Int?)] = [
+            (#"{"favorite":true,"extension":{"retain":true}}"#, true, nil),
+            (#"{"target":{"kind":"score","value":9900000,"createdAt":123}}"#, false, 9_900_000),
+            (#"{}"#, false, nil),
+        ]
+        for (entry, favorite, score) in entries {
+            let remote = try snapshot("{\"schemaVersion\":1,\"plans\":{\"web\":\(entry)}}")
+            for local in [[Int: ChartPlan](), [1: ChartPlan()]] {
+                let plan = try merge(remote, local)
+                XCTAssertTrue(plan.conflicts.isEmpty)
+                XCTAssertFalse(plan.requiresUpload)
+                XCTAssertEqual(plan.mergedPractice, remote.practice)
+                XCTAssertEqual(plan.mergedLocalPlans[1]?.favorite, favorite)
+                XCTAssertEqual(plan.mergedLocalPlans[1]?.targetScore, score)
+            }
+        }
+    }
+
     func testInitialExplicitClearConflictsAndFingerprintChangesWithValues() throws {
         let snapshot = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"favorite":false,"target":null}}}"#)
         let local = [1: ChartPlan(favorite: true, targetScore: 9_900_000)]
@@ -84,6 +103,7 @@ final class PracticeSyncTests: XCTestCase {
         XCTAssertTrue(extensionOnly.conflicts.isEmpty)
         XCTAssertEqual(extensionOnly.mergedPractice.object?["plans"]?.object?["web"]?.object?["target"]?.object?["note"], .string("new"))
         let clear = try merge(base, [:], baseline: baseline)
+        XCTAssertTrue(clear.requiresUpload)
         XCTAssertEqual(clear.mergedPractice.object?["plans"]?.object?["web"]?.object?["favorite"], .bool(false))
         XCTAssertEqual(clear.mergedPractice.object?["plans"]?.object?["web"]?.object?["target"], .null)
     }

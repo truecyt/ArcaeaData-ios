@@ -195,9 +195,8 @@ public enum PracticeSync {
                         selected = localValue
                     }
                 }
-                if field == .target, selected == localValue,
-                   sameTargetMeaning(selected, remoteValue) { selected = remoteValue }
-                entry[field.rawValue] = selected
+                let changesRemote = field == .target ? !sameTargetMeaning(selected, remoteValue) : selected != remoteValue
+                if changesRemote { entry[field.rawValue] = selected }
             }
             remotePlans[webID] = .object(entry)
             localResult[chartID] = try localPlan(entry, updatedAt: local.updatedAt)
@@ -258,7 +257,7 @@ public enum PracticeSync {
     }
 
     private static func localPlan(_ entry: [String: PracticeJSON], updatedAt: Int64) throws -> ChartPlan {
-        guard case let .bool(favorite) = entry["favorite"] else { throw PracticeSyncError.invalidPayload }
+        guard case let .bool(favorite) = entry["favorite"] ?? .bool(false) else { throw PracticeSyncError.invalidPayload }
         let target = entry["target"]?.object
         let value = target?["value"]
         var score: Int?
