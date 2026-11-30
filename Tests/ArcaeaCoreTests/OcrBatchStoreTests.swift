@@ -156,7 +156,8 @@ final class OcrBatchStoreTests: XCTestCase {
         }())
         XCTAssertTrue(try database.allScores().isEmpty)
         XCTAssertNil(try database.batchReceipt(id: XCTUnwrap(store.load()?.id)))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.imageURL(itemID: item.id).path))
+        let imageURL = try store.imageURL(itemID: item.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imageURL.path))
     }
 
     func testMissingImageCanBeReselectedAtFullCapacityWithoutDiscardingDraft() throws {
@@ -175,7 +176,8 @@ final class OcrBatchStoreTests: XCTestCase {
         XCTAssertEqual(restored.items.count, 1)
         XCTAssertEqual(restored.items[0].draft, .options)
         XCTAssertEqual(restored.items[0].status, .review)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: reopened.imageURL(itemID: item.id).path))
+        let imageURL = try reopened.imageURL(itemID: item.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imageURL.path))
     }
 
     func testSQLCommitBeforeManifestCompletionReconcilesWithoutCatalogAndSurvivesUndo() throws {
@@ -222,7 +224,8 @@ final class OcrBatchStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.resumeReview(scoreStore: database))
         XCTAssertEqual(try store.load()?.submission, submission)
         XCTAssertEqual(try store.load()?.items[0].draft, .options)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.imageURL(itemID: item.id).path))
+        let imageURL = try store.imageURL(itemID: item.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imageURL.path))
     }
 
     func testOversizedDraftAndSymlinkAreRejectedWithoutMutatingDurableItem() throws {
