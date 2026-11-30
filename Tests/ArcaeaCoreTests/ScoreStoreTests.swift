@@ -65,11 +65,11 @@ final class ScoreStoreTests: XCTestCase {
         ])
     }
 
-    func testNewDatabaseUsesVersionFourAndWAL() throws {
+    func testNewDatabaseUsesVersionFiveAndWAL() throws {
         let url = try temporaryDatabaseURL()
         _ = try ScoreStore(databaseURL: url)
         let database = try SQLiteDatabase(path: url.path, readOnly: true)
-        XCTAssertEqual(try database.userVersion, 4)
+        XCTAssertEqual(try database.userVersion, 5)
         XCTAssertEqual(try database.query("PRAGMA journal_mode") { $0.string("journal_mode") }, ["wal"])
     }
 
@@ -89,7 +89,7 @@ final class ScoreStoreTests: XCTestCase {
         XCTAssertEqual(try store.allScores(), [
             1: LocalScore(value: 10_000_100, judgments: nil, cleared: nil, updatedAt: 5_000_000_000),
         ])
-        XCTAssertEqual(try database.userVersion, 4)
+        XCTAssertEqual(try database.userVersion, 5)
         XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [100])
         let judgments = Judgments(pure: 100, shinyPure: 100, far: 0, lost: 0)
         try store.save(chart: makeChart(id: 1), score: 10_000_100, judgments: judgments, cleared: true, updatedAt: 6_000_000_000)
@@ -99,10 +99,57 @@ final class ScoreStoreTests: XCTestCase {
     func testRefusesToDowngradeNewerDatabase() throws {
         let url = try temporaryDatabaseURL()
         let database = try SQLiteDatabase(path: url.path, readOnly: false)
-        try database.execute("PRAGMA user_version = 5")
+        try database.execute("PRAGMA user_version = 6")
 
         XCTAssertThrowsError(try ScoreStore(databaseURL: url))
-        XCTAssertEqual(try database.userVersion, 5)
+        XCTAssertEqual(try database.userVersion, 6)
+    }
+
+    func testEveryLegacyVersionMigratesWithoutRecreatingVersionFourTables() throws {
+        for version in 0...4 {
+            let url = try temporaryDatabaseURL()
+            let database = try SQLiteDatabase(path: url.path, readOnly: false)
+            try database.execute("""
+                CREATE TABLE scores (chart_id INTEGER PRIMARY KEY, score INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                    pure INTEGER, shiny_pure INTEGER, far INTEGER, lost INTEGER, cleared INTEGER)
+                """)
+            try database.execute("INSERT INTO scores VALUES (999999, 10000100, 5000000000, 100, NULL, NULL, NULL, NULL)")
+            if version == 4 {
+                try database.execute("""
+                    CREATE TABLE chart_plans (chart_id INTEGER PRIMARY KEY, favorite INTEGER NOT NULL,
+                        target_score INTEGER, target_grade TEXT, target_rating REAL, updated_at INTEGER NOT NULL)
+                    """)
+                try database.execute("INSERT INTO chart_plans VALUES (999999, 1, NULL, 'EX+', NULL, 42)")
+                try database.execute("""
+                    CREATE TABLE score_history (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
+                        source TEXT NOT NULL, added INTEGER NOT NULL, modified INTEGER NOT NULL, deleted INTEGER NOT NULL,
+                        includes_plans INTEGER NOT NULL, snapshot TEXT NOT NULL)
+                    """)
+                try database.execute("""
+                    INSERT INTO score_history VALUES (7, 5, 'manual', 1, 0, 0, 0, '{"scores":[]}')
+                    """)
+                try database.execute("""
+                    CREATE TABLE local_state (id INTEGER PRIMARY KEY, database_id TEXT NOT NULL,
+                        score_revision INTEGER NOT NULL, state_revision INTEGER NOT NULL)
+                    """)
+                try database.execute("INSERT INTO local_state VALUES (1, 'preserved-database', 8, 9)")
+                try database.execute("CREATE INDEX fixture_plan_index ON chart_plans(updated_at)")
+            }
+            try database.execute("PRAGMA user_version = \(version)")
+            let store = try ScoreStore(databaseURL: url)
+            XCTAssertEqual(try database.userVersion, 5)
+            XCTAssertEqual(try store.decodeBackup(store.encodeBackup()).scores,
+                           [ScoreRecord(chartID: 999999, score: 10_000_100, updatedAt: 5_000_000_000, pure: 100)])
+            if version == 4 {
+                XCTAssertEqual(try store.allPlans()[999999], ChartPlan(favorite: true, targetGrade: "EX+", updatedAt: 42))
+                XCTAssertEqual(try store.history().first?.id, 7)
+                XCTAssertEqual(try store.historyDetail(id: 7).scores, [])
+                XCTAssertEqual(try database.query("SELECT database_id FROM local_state") { $0.string("database_id") }, ["preserved-database"])
+                XCTAssertEqual(try database.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'fixture_plan_index'") { $0.string("name") }, ["fixture_plan_index"])
+            }
+            XCTAssertNil(try store.batchReceipt(id: UUID()))
+            XCTAssertNil(try store.readPracticeSyncState(identity: PracticeSyncIdentity(profileID: "profile", mode: .standard)).baseline)
+        }
     }
 
     private func temporaryDatabaseURL() throws -> URL {

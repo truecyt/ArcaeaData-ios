@@ -369,6 +369,7 @@ enum HistoryRecordPresentation {
         switch source {
         case .manual: return "手动录分"
         case .ocr: return "OCR 保存"
+        case .batchOCR: return "批量 OCR 保存"
         case .delete: return "删除成绩"
         case .historyRestore: return "历史恢复"
         case .backupRestore: return "本机备份恢复"

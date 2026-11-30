@@ -9,12 +9,13 @@ public struct ScoreStoreSnapshot: Equatable, Sendable {
 public enum ScoreHistorySource: String, Codable, Sendable {
     case manual
     case ocr
+    case batchOCR
     case delete
     case historyRestore
     case backupRestore
 }
 
-public struct ScoreChangeSummary: Equatable, Sendable {
+public struct ScoreChangeSummary: Codable, Equatable, Sendable {
     public let added: Int
     public let modified: Int
     public let deleted: Int

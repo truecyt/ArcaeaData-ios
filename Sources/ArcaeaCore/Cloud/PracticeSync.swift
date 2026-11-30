@@ -105,10 +105,12 @@ public struct PracticeSnapshot: Codable, Equatable, Sendable {
 public struct PracticeSyncBaseline: Codable, Equatable, Sendable {
     public let remote: PracticeSnapshot
     public let localPlans: [Int: ChartPlan]
+    public let chartMapping: [Int: String]?
 
-    public init(remote: PracticeSnapshot, localPlans: [Int: ChartPlan]) {
+    public init(remote: PracticeSnapshot, localPlans: [Int: ChartPlan], chartMapping: [Int: String]? = nil) {
         self.remote = remote
         self.localPlans = localPlans
+        self.chartMapping = chartMapping
     }
 }
 
@@ -133,6 +135,7 @@ public struct PracticeMergePlan: Equatable, Sendable {
     public let requiresUpload: Bool
     public let unmappedLocalCount: Int
     public let unmappedRemoteCount: Int
+    public let chartMapping: [Int: String]
 }
 
 public enum PracticeSync {
@@ -164,7 +167,8 @@ public enum PracticeSync {
         for chartID in mapping.keys.sorted() {
             let webID = mapping[chartID]!
             let local = localPlans[chartID] ?? ChartPlan()
-            let localBase = baseline?.localPlans[chartID] ?? ChartPlan()
+            let hasConfirmedMapping = baseline != nil && (baseline?.chartMapping == nil || baseline?.chartMapping?[chartID] == webID)
+            let localBase = hasConfirmedMapping ? baseline?.localPlans[chartID] ?? ChartPlan() : ChartPlan()
             guard local.isValid, localBase.isValid else { throw PracticeSyncError.invalidPayload }
             let rawEntry = remotePlans[webID]
             if rawEntry == nil && local.isEmpty && localBase.isEmpty { continue }
@@ -180,7 +184,7 @@ public enum PracticeSync {
                 let remoteValue = providedRemote ?? defaultValue
                 let localChanged = localValue != baseLocalValue
                 let remoteChanged: Bool
-                if baseline == nil { remoteChanged = providedRemote != nil }
+                if !hasConfirmedMapping { remoteChanged = providedRemote != nil }
                 else if field == .target { remoteChanged = !sameTargetMeaning(remoteValue, baseEntry[field.rawValue] ?? .null) }
                 else { remoteChanged = providedRemote != baseEntry[field.rawValue] }
                 let valuesAgree = field == .target ? sameTargetMeaning(localValue, remoteValue) : localValue == remoteValue
@@ -207,7 +211,7 @@ public enum PracticeSync {
         return PracticeMergePlan(revision: snapshot.revision, startingLocalPlans: localPlans, mergedLocalPlans: localResult,
             mergedPractice: merged, conflicts: conflicts, requiresUpload: merged != remote,
             unmappedLocalCount: localPlans.keys.filter { mapping[$0] == nil }.count,
-            unmappedRemoteCount: remotePlans.keys.filter { !mappedIDs.contains($0) }.count)
+            unmappedRemoteCount: remotePlans.keys.filter { !mappedIDs.contains($0) }.count, chartMapping: mapping)
     }
 
     private static func completedRemote(_ incoming: PracticeJSON, baseline: PracticeJSON?) throws -> PracticeJSON {

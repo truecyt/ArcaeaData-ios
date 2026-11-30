@@ -1,7 +1,7 @@
 import Foundation
 
 enum ScoreStoreSchema {
-    static let version: Int32 = 4
+    static let version: Int32 = 5
 
     static func migrate(_ database: SQLiteDatabase) throws {
         try database.transaction(immediate: true) {
@@ -36,7 +36,7 @@ enum ScoreStoreSchema {
                     }
                 }
             }
-            if currentVersion < version {
+            if currentVersion < 4 {
                 try database.execute("""
                     CREATE TABLE chart_plans (
                         chart_id INTEGER PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
@@ -61,10 +61,26 @@ enum ScoreStoreSchema {
                     """, bindings: [.text(UUID().uuidString)])
                 try database.execute("PRAGMA user_version = 4")
             }
+            if currentVersion < 5 {
+                try database.execute("ALTER TABLE local_state ADD COLUMN practice_epoch INTEGER NOT NULL DEFAULT 0")
+                try database.execute("""
+                    CREATE TABLE practice_sync_baselines (
+                        identity TEXT PRIMARY KEY, generation INTEGER NOT NULL, baseline TEXT NOT NULL
+                    )
+                    """)
+                try database.execute("""
+                    CREATE TABLE batch_score_receipts (
+                        id TEXT PRIMARY KEY, content_fingerprint TEXT NOT NULL, receipt TEXT NOT NULL
+                    )
+                    """)
+                try database.execute("PRAGMA user_version = 5")
+            }
             for (table, expectedColumns) in [
                 ("chart_plans", ["chart_id", "favorite", "target_score", "target_grade", "target_rating", "updated_at"]),
                 ("score_history", ["id", "created_at", "source", "added", "modified", "deleted", "includes_plans", "snapshot"]),
-                ("local_state", ["id", "database_id", "score_revision", "state_revision"]),
+                ("local_state", ["id", "database_id", "score_revision", "state_revision", "practice_epoch"]),
+                ("practice_sync_baselines", ["identity", "generation", "baseline"]),
+                ("batch_score_receipts", ["id", "content_fingerprint", "receipt"]),
             ] {
                 let columns = try database.query("PRAGMA table_info(\(table))") { $0.string("name") ?? "" }
                 guard Set(columns).isSuperset(of: expectedColumns) else { throw ScoreStore.StoreError.incompatibleSchema }

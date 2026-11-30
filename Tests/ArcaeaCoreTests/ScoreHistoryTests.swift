@@ -53,7 +53,7 @@ final class ScoreHistoryTests: XCTestCase {
         XCTAssertEqual(try reopened.allScores()[999999]?.value, 10_000_999)
         XCTAssertNil(try reopened.allScores()[999999]?.cleared)
         XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [999])
-        XCTAssertEqual(try database.userVersion, 4)
+        XCTAssertEqual(try database.userVersion, 5)
     }
 
     func testStaleScorePreviewRejectedButIndependentPlanEditSurvivesNormalRestore() throws {

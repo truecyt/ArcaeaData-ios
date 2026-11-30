@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A synchronous store. Use each instance on a single caller-controlled executor.
@@ -15,6 +16,9 @@ public final class ScoreStore {
         case backupTooLarge
         case historyNotFound
         case stalePreview
+        case stalePracticeContext
+        case batchContentMismatch
+        case invalidBatch
 
         public var errorDescription: String? {
             switch self {
@@ -42,6 +46,12 @@ public final class ScoreStore {
                 return "This score version is no longer available."
             case .stalePreview:
                 return "Local data changed after this preview. Review the changes again before restoring."
+            case .stalePracticeContext:
+                return "The practice confirmation is outdated. Fetch and review practice changes again."
+            case .batchContentMismatch:
+                return "This batch identifier or fingerprint refers to different confirmed results."
+            case .invalidBatch:
+                return "The batch contains invalid or too many confirmed results."
             }
         }
     }
@@ -71,8 +81,124 @@ public final class ScoreStore {
     }
 
     public func readState() throws -> ScoreStoreSnapshot {
+        try database.transaction { try currentSnapshot() }
+    }
+
+    public func readPracticeSyncState(identity: PracticeSyncIdentity) throws -> PracticeSyncRead {
         try database.transaction {
-            ScoreStoreSnapshot(scores: try allScores(), plans: try allPlans(), history: try history())
+            let state = try practiceState(identity: identity)
+            let plans = try allPlans()
+            let context = PracticeSyncContext(identity: identity, databaseID: state.id, epoch: state.epoch,
+                                              generation: state.generation, baselineRevision: state.baseline?.remote.revision,
+                                              startingLocalPlans: plans)
+            return PracticeSyncRead(context: context, baseline: state.baseline, localPlans: plans)
+        }
+    }
+
+    public func acknowledgePracticeSync(
+        context: PracticeSyncContext, plan: PracticeMergePlan, acceptedRevision: Int64,
+        updatedAt: Int64 = ScoreStore.currentTimestamp()
+    ) throws -> PracticeSyncAcknowledgment {
+        guard plan.conflicts.isEmpty else { throw PracticeSyncError.unresolvedConflicts }
+        guard plan.revision >= 0, plan.revision <= PracticeSnapshot.maximumRevision,
+              !plan.requiresUpload || plan.revision < PracticeSnapshot.maximumRevision,
+              acceptedRevision == plan.revision + (plan.requiresUpload ? 1 : 0) else {
+            throw PracticeSyncError.invalidRevision
+        }
+        guard plan.startingLocalPlans == context.startingLocalPlans,
+              plan.mergedLocalPlans.values.allSatisfy(\.isValid) else { throw StoreError.stalePracticeContext }
+        let remote = try PracticeSnapshot(revision: acceptedRevision, practice: plan.mergedPractice)
+        return try database.transaction(immediate: true) {
+            let state = try practiceState(identity: context.identity)
+            guard state.id == context.databaseID, state.epoch == context.epoch,
+                  state.generation == context.generation, state.generation < Int64.max,
+                  state.baseline?.remote.revision == context.baselineRevision else {
+                throw StoreError.stalePracticeContext
+            }
+            let current = try allPlans()
+            var changed = false
+            for chartID in plan.chartMapping.keys.sorted() {
+                let start = context.startingLocalPlans[chartID] ?? ChartPlan()
+                let merged = plan.mergedLocalPlans[chartID] ?? ChartPlan()
+                let actual = current[chartID] ?? ChartPlan()
+                let acceptTarget = Self.sameTarget(actual, start)
+                let next = ChartPlan(favorite: actual.favorite == start.favorite ? merged.favorite : actual.favorite,
+                    targetScore: acceptTarget ? merged.targetScore : actual.targetScore,
+                    targetGrade: acceptTarget ? merged.targetGrade : actual.targetGrade,
+                    targetRating: acceptTarget ? merged.targetRating : actual.targetRating, updatedAt: updatedAt)
+                if actual.hasSameSettings(as: next) { continue }
+                try database.execute("DELETE FROM chart_plans WHERE chart_id = ?", bindings: [.integer(Int64(chartID))])
+                if !next.isEmpty { try insertPlan(ChartPlanRecord(chartID: chartID, plan: next)) }
+                changed = true
+            }
+            if changed { try database.execute("UPDATE local_state SET state_revision = state_revision + 1 WHERE id = 1") }
+            let confirmed = plan.mergedLocalPlans.filter { plan.chartMapping[$0.key] != nil }
+            let baseline = PracticeSyncBaseline(remote: remote, localPlans: confirmed, chartMapping: plan.chartMapping)
+            let text = String(decoding: try JSONEncoder().encode(baseline), as: UTF8.self)
+            try database.execute("""
+                INSERT INTO practice_sync_baselines (identity, generation, baseline) VALUES (?, ?, ?)
+                ON CONFLICT(identity) DO UPDATE SET generation = excluded.generation, baseline = excluded.baseline
+                """, bindings: [.text(try context.identity.storageKey), .integer(state.generation + 1), .text(text)])
+            let actual = try allPlans()
+            let pending = Set(actual.keys).union(confirmed.keys).filter {
+                !(actual[$0] ?? ChartPlan()).hasSameSettings(as: confirmed[$0] ?? ChartPlan())
+            }.count
+            return PracticeSyncAcknowledgment(plans: actual, pendingLocalCount: pending, baseline: baseline)
+        }
+    }
+
+    public static func batchFingerprint(records: [ScoreRecord]) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return SHA256.hash(data: try encoder.encode(records)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public func batchReceipt(id: UUID) throws -> BatchScoreReceipt? {
+        try database.query("SELECT content_fingerprint, receipt FROM batch_score_receipts WHERE id = ?",
+                           bindings: [.text(id.uuidString)]) { row in
+            guard let text = row.string("receipt"), let fingerprint = row.string("content_fingerprint") else {
+                throw StoreError.invalidStoredScore
+            }
+            let receipt = try JSONDecoder().decode(BatchScoreReceipt.self, from: Data(text.utf8))
+            guard receipt.id == id, receipt.contentFingerprint == fingerprint else { throw StoreError.invalidStoredScore }
+            return receipt
+        }.first
+    }
+
+    public func commitBatch(
+        id: UUID, contentFingerprint: String, candidates: [BatchScoreCandidate],
+        historyTimestamp: Int64 = ScoreStore.currentTimestamp()
+    ) throws -> BatchScoreCommit {
+        let computed = try Self.batchFingerprint(records: candidates.map(\.record))
+        guard computed == contentFingerprint else { throw StoreError.batchContentMismatch }
+        return try database.transaction(immediate: true) {
+            if let receipt = try batchReceipt(id: id) {
+                guard receipt.contentFingerprint == computed else { throw StoreError.batchContentMismatch }
+                return BatchScoreCommit(receipt: receipt, alreadyCommitted: true, snapshot: try currentSnapshot())
+            }
+            guard candidates.count <= 20 else { throw StoreError.invalidBatch }
+            for candidate in candidates { try Self.validateBatchCandidate(candidate) }
+            let before = try scoreRecords()
+            var after = Dictionary(uniqueKeysWithValues: before.map { ($0.chartID, $0) })
+            for candidate in candidates {
+                let incoming = candidate.record
+                guard let existing = after[incoming.chartID] else {
+                    after[incoming.chartID] = incoming
+                    continue
+                }
+                if incoming.score > existing.score { after[incoming.chartID] = incoming }
+                else if incoming.score == existing.score { after[incoming.chartID] = Self.mergeEqualScore(existing, incoming) }
+            }
+            let records = after.values.sorted { $0.chartID < $1.chartID }
+            let diff = ScoreHistoryDiff(before: before, after: records)
+            try replaceScores(before: before, after: records, plans: nil, source: .batchOCR, timestamp: historyTimestamp)
+            let historyID = diff.isEmpty ? nil : try history().first?.id
+            let receipt = BatchScoreReceipt(id: id, contentFingerprint: computed, committedAt: historyTimestamp,
+                                            historyID: historyID, summary: diff.summary)
+            let text = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+            try database.execute("INSERT INTO batch_score_receipts (id, content_fingerprint, receipt) VALUES (?, ?, ?)",
+                                 bindings: [.text(id.uuidString), .text(computed), .text(text)])
+            return BatchScoreCommit(receipt: receipt, alreadyCommitted: false, snapshot: try currentSnapshot())
         }
     }
 
@@ -200,6 +326,7 @@ public final class ScoreStore {
             guard (detail.plans != nil) == preview.restoresPlans else { throw StoreError.stalePreview }
             try replaceScores(before: scoreRecords(), after: detail.scores, plans: detail.plans,
                               source: .historyRestore, timestamp: historyTimestamp)
+            if detail.plans != nil { try bumpPracticeEpoch() }
         }
     }
 
@@ -251,6 +378,7 @@ public final class ScoreStore {
             guard state.all == preview.stateToken, state.id == preview.databaseID else { throw StoreError.stalePreview }
             try replaceScores(before: scoreRecords(), after: preview.backup.scores, plans: preview.backup.plans,
                               source: .backupRestore, timestamp: historyTimestamp)
+            try bumpPracticeEpoch()
         }
     }
 
@@ -262,6 +390,63 @@ public final class ScoreStore {
         let (maximum, overflow) = 10_000_000.addingReportingOverflow(chart.notes)
         guard chart.notes > 0, !overflow else { throw StoreError.invalidChartNotes }
         return maximum
+    }
+
+    private func currentSnapshot() throws -> ScoreStoreSnapshot {
+        ScoreStoreSnapshot(scores: try allScores(), plans: try allPlans(), history: try history())
+    }
+
+    private func practiceState(identity: PracticeSyncIdentity) throws -> (id: String, epoch: Int64, generation: Int64, baseline: PracticeSyncBaseline?) {
+        let states = try database.query("SELECT database_id, practice_epoch FROM local_state WHERE id = 1") { row in
+            guard let id = row.string("database_id"), let epoch = row.int64("practice_epoch"), epoch >= 0 else {
+                throw StoreError.incompatibleSchema
+            }
+            return (id, epoch)
+        }
+        guard let state = states.first else { throw StoreError.incompatibleSchema }
+        let baselines = try database.query("SELECT generation, baseline FROM practice_sync_baselines WHERE identity = ?",
+                                          bindings: [.text(try identity.storageKey)]) { row in
+            guard let generation = row.int64("generation"), generation > 0, let text = row.string("baseline") else {
+                throw StoreError.incompatibleSchema
+            }
+            let baseline = try JSONDecoder().decode(PracticeSyncBaseline.self, from: Data(text.utf8))
+            guard baseline.localPlans.values.allSatisfy(\.isValid) else { throw StoreError.invalidPlan }
+            return (generation, baseline)
+        }
+        return (state.0, state.1, baselines.first?.0 ?? 0, baselines.first?.1)
+    }
+
+    private func bumpPracticeEpoch() throws {
+        try database.execute("UPDATE local_state SET practice_epoch = practice_epoch + 1 WHERE id = 1")
+    }
+
+    private static func sameTarget(_ left: ChartPlan, _ right: ChartPlan) -> Bool {
+        left.targetScore == right.targetScore && left.targetGrade == right.targetGrade && left.targetRating == right.targetRating
+    }
+
+    private static func validateBatchCandidate(_ candidate: BatchScoreCandidate) throws {
+        let record = candidate.record
+        guard record.chartID == candidate.chart.id, record.isValid else { throw StoreError.invalidBatch }
+        let maximum = try maximumScore(candidate.chart)
+        guard (0...maximum).contains(record.score) else { throw StoreError.scoreOutOfRange(maximum: maximum) }
+        if let judgments = record.localScore.judgments,
+           JudgmentRange.from(notes: candidate.chart.notes, far: judgments.far, lost: judgments.lost)?.fromScore(record.score) != judgments {
+            throw StoreError.inconsistentJudgments
+        }
+        guard [record.pure, record.shinyPure, record.far, record.lost].allSatisfy({ ($0 ?? 0) <= candidate.chart.notes }) else {
+            throw StoreError.inconsistentJudgments
+        }
+    }
+
+    private static func mergeEqualScore(_ existing: ScoreRecord, _ incoming: ScoreRecord) -> ScoreRecord {
+        let judgments = existing.localScore.judgments ?? incoming.localScore.judgments
+        let cleared: Bool?
+        if existing.cleared == true || incoming.cleared == true { cleared = true }
+        else if existing.cleared == false || incoming.cleared == false { cleared = false }
+        else { cleared = nil }
+        return ScoreRecord(chartID: existing.chartID, score: existing.score, updatedAt: existing.updatedAt,
+                           pure: judgments?.pure ?? existing.pure, shinyPure: judgments?.shinyPure ?? existing.shinyPure,
+                           far: judgments?.far ?? existing.far, lost: judgments?.lost ?? existing.lost, cleared: cleared)
     }
 
     private func scoreRecords() throws -> [ScoreRecord] {
