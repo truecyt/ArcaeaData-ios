@@ -50,7 +50,10 @@ public struct CloudSession: Codable, Equatable, Sendable {
     public let mode: CloudMode
     public let key: String?
 
-    public init(api: String, profileId: String, token: String, mode: CloudMode, key: String?) throws {
+    public let role: String
+    public var canWritePractice: Bool { ["owner", "editor", "sync"].contains(role) }
+
+    public init(api: String, profileId: String, token: String, mode: CloudMode, key: String?, role: String = "readonly") throws {
         guard CloudOrigin.isAllowed(api) else { throw CloudError.untrustedOrigin }
         let hexadecimal = "0123456789abcdef".utf8
         guard profileId.utf8.count == 32, profileId.utf8.allSatisfy({ hexadecimal.contains($0) }),
@@ -61,6 +64,7 @@ public struct CloudSession: Codable, Equatable, Sendable {
         self.token = token
         self.mode = mode
         self.key = key
+        self.role = role
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,14 +73,15 @@ public struct CloudSession: Codable, Equatable, Sendable {
                       profileId: values.decode(String.self, forKey: .profileId),
                       token: values.decode(String.self, forKey: .token),
                       mode: values.decode(CloudMode.self, forKey: .mode),
-                      key: values.decodeIfPresent(String.self, forKey: .key))
+                      key: values.decodeIfPresent(String.self, forKey: .key),
+                      role: values.decodeIfPresent(String.self, forKey: .role) ?? "readonly")
     }
 
     public func withKey(_ key: String) throws -> CloudSession {
-        try CloudSession(api: api, profileId: profileId, token: token, mode: mode, key: key)
+        try CloudSession(api: api, profileId: profileId, token: token, mode: mode, key: key, role: role)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case api, profileId, token, mode, key
+        case api, profileId, token, mode, key, role
     }
 }

@@ -372,6 +372,109 @@ final class CloudScoresAndApiTests: XCTestCase {
         return CloudApi(sessionConfiguration: configuration)
     }
 
+    func testPracticeUsesSharedGetPutAndExactRevisionWithoutTouchingBest() async throws {
+        let api = makeAPI()
+        let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .standard, key: nil, role: "sync")
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.token)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+            XCTAssertEqual(request.url?.path, "/__site/arcaea/v1/profiles/" + self.profileID + "/practice")
+            return CloudReply(200, json: ["revision": 0, "practice": ["schemaVersion": 1, "plans": [:]]])
+        }
+        let snapshot = try await api.fetchPractice(session: session)
+        let plan = try PracticeSync.plan(snapshot: snapshot, songs: [], catalog: CloudCatalog(version: "v", charts: [:]), localPlans: [:])
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            let json = try? JSONSerialization.jsonObject(with: self.body(of: request)) as? [String: Any]
+            XCTAssertEqual(json?["revision"] as? Int, 0)
+            XCTAssertNotNil(json?["practice"])
+            return CloudReply(200, json: ["revision": 1])
+        }
+        let saved = try await api.uploadPractice(session: session, plan: plan)
+        XCTAssertEqual(saved, 1)
+        CloudMockURLProtocol.server.install { _ in CloudReply(200, json: ["revision": 3]) }
+        do { _ = try await api.uploadPractice(session: session, plan: plan); XCTFail("Expected exact CAS confirmation") }
+        catch let error as PracticeSyncError { XCTAssertEqual(error, .invalidRevision) }
+        CloudMockURLProtocol.server.install { _ in CloudReply(500) }
+        do { _ = try await api.uploadPractice(session: makeSession(), plan: plan); XCTFail("Expected readonly") }
+        catch let error as PracticeSyncError { XCTAssertEqual(error, .readonly) }
+        XCTAssertTrue(CloudMockURLProtocol.server.requests.isEmpty)
+    }
+
+    func testPracticeTypedHTTPFailuresForReadsAndWrites() async throws {
+        let api = makeAPI()
+        let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .standard, key: nil, role: "editor")
+        let snapshot = try PracticeSnapshot(revision: 0, practice: .object(["schemaVersion": .number(1), "plans": .object([:])]))
+        let plan = try PracticeSync.plan(snapshot: snapshot, songs: [], catalog: CloudCatalog(version: "v", charts: [:]), localPlans: [:])
+        let cases: [(Int, PracticeSyncError)] = [(401, .authorizationRequired), (403, .readonly), (404, .unsupported(404)),
+            (405, .unsupported(405)), (501, .unsupported(501)), (409, .revisionConflict)]
+        for (status, expected) in cases {
+            for writing in [false, true] {
+                CloudMockURLProtocol.server.install { _ in CloudReply(status) }
+                do {
+                    if writing { _ = try await api.uploadPractice(session: session, plan: plan) }
+                    else { _ = try await api.fetchPractice(session: session) }
+                    XCTFail("Expected typed practice failure")
+                } catch let error as PracticeSyncError { XCTAssertEqual(error, expected) }
+                XCTAssertEqual(CloudMockURLProtocol.server.requests.count, 1)
+            }
+        }
+        for writing in [false, true] {
+            CloudMockURLProtocol.server.install { _ in CloudReply(503) }
+            do {
+                if writing { _ = try await api.uploadPractice(session: session, plan: plan) }
+                else { _ = try await api.fetchPractice(session: session) }
+                XCTFail("Expected server failure")
+            } catch let error as CloudHttpError { XCTAssertEqual(error.status, 503) }
+        }
+    }
+
+    func testPracticeE2eeTransportUsesProfileAndNextRevisionAAD() async throws {
+        let api = makeAPI()
+        CloudMockURLProtocol.server.install { _ in
+            CloudReply(200, json: ["profileId": self.profileID, "token": self.token, "mode": "e2ee", "role": "sync"])
+        }
+        let session = try await api.pair(CloudPairing.parse(text: "ABCDEFGHJK", key: key))
+        XCTAssertEqual(session.role, "sync")
+        XCTAssertTrue(session.canWritePractice)
+        CloudMockURLProtocol.server.install { _ in CloudReply(200, json: ["revision": 0, "mode": "e2ee", "encrypted": NSNull()]) }
+        let snapshot = try await api.fetchPractice(session: session)
+        let plan = try PracticeSync.plan(snapshot: snapshot, songs: [], catalog: CloudCatalog(version: "v", charts: [:]), localPlans: [:])
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            do {
+                let root = try PracticeJSON.read(self.body(of: request)).object!
+                XCTAssertNil(root["practice"])
+                let payload = try JSONDecoder().decode(PracticeEncryptedPayload.self, from: root["encrypted"]!.encoded())
+                let plaintext = try CloudCrypto.decryptPractice(key: self.key, profileId: self.profileID, revision: 1, payload: payload)
+                XCTAssertEqual(try PracticeJSON.read(plaintext).object?["plans"], .object([:]))
+                XCTAssertThrowsError(try CloudCrypto.decryptPractice(key: self.key, profileId: self.profileID, revision: 2, payload: payload))
+            } catch { XCTFail("Invalid encrypted upload \(error)") }
+            return CloudReply(200, json: ["revision": 1])
+        }
+        let revision = try await api.uploadPractice(session: session, plan: plan)
+        XCTAssertEqual(revision, 1)
+    }
+
+    func testPracticeSharesRedirectAndResponseSizeProtection() async throws {
+        let api = makeAPI()
+        for reply in [CloudReply(302, headers: ["Location": "https://example.org/"]),
+                      CloudReply(200, headers: ["Content-Length": String(12 * 1024 * 1024 + 1)])] {
+            CloudMockURLProtocol.server.install { _ in reply }
+            do { _ = try await api.fetchPractice(session: makeSession()); XCTFail("Expected transport rejection") }
+            catch let error as CloudError { XCTAssertEqual(error, reply.status == 302 ? .redirectRejected : .responseTooLarge) }
+            XCTAssertEqual(CloudMockURLProtocol.server.requests.count, 1)
+        }
+        let started = expectation(description: "Practice started")
+        CloudMockURLProtocol.server.install { _ in started.fulfill(); return CloudReply(200, finishes: false) }
+        let session = try makeSession()
+        let task = Task { try await api.fetchPractice(session: session) }
+        await fulfillment(of: [started], timeout: 3)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Expected cancellation") } catch is CancellationError {}
+    }
+
     private func makeSession(mode: CloudMode = .standard) throws -> CloudSession {
         try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token,
                          mode: mode, key: mode == .e2ee ? key : nil)

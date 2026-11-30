@@ -56,7 +56,35 @@ public actor CloudApi {
         let data = try await request(api: input.api, endpoint: "/pairings/redeem", body: body)
         let response = try decode(RedeemResponse.self, data: data)
         return try CloudSession(api: input.api, profileId: response.profileId, token: response.token,
-                                mode: response.mode ?? .standard, key: response.mode == .e2ee ? input.key : nil)
+                                mode: response.mode ?? .standard, key: response.mode == .e2ee ? input.key : nil,
+                                role: response.role ?? "readonly")
+    }
+
+    public func fetchPractice(session: CloudSession) async throws -> PracticeSnapshot {
+        let data = try await practiceRequest(session: session, method: "GET")
+        return try PracticeWire.decodeFetch(data, session: session)
+    }
+
+    public func uploadPractice(session: CloudSession, plan: PracticeMergePlan) async throws -> Int64 {
+        guard session.canWritePractice else { throw PracticeSyncError.readonly }
+        let body = try PracticeWire.encodeUpload(plan, session: session)
+        let data = try await practiceRequest(session: session, method: "PUT", body: body)
+        return try PracticeWire.decodeSaved(data, requestedRevision: plan.revision)
+    }
+
+    private func practiceRequest(session: CloudSession, method: String, body: Data? = nil) async throws -> Data {
+        do {
+            return try await request(api: session.api, endpoint: "/profiles/\(session.profileId)/practice",
+                                     token: session.token, body: body, method: method)
+        } catch let error as CloudHttpError {
+            switch error.status {
+            case 404, 405, 501: throw PracticeSyncError.unsupported(error.status)
+            case 401: throw PracticeSyncError.authorizationRequired
+            case 403: throw PracticeSyncError.readonly
+            case 409: throw PracticeSyncError.revisionConflict
+            default: throw error
+            }
+        }
     }
 
     public func fetchBest(session: CloudSession, catalog: CloudCatalog) async throws -> CloudResponse {
@@ -85,15 +113,16 @@ public actor CloudApi {
                              best: CloudScores.calculate(charts: catalog.charts, records: snapshot.records, overrides: snapshot.overrides))
     }
 
-    private func request(api: String, endpoint: String, token: String? = nil, body: Data? = nil) async throws -> Data {
+    private func request(api: String, endpoint: String, token: String? = nil, body: Data? = nil, method: String? = nil) async throws -> Data {
         guard CloudOrigin.isAllowed(api), let url = URL(string: api + endpoint) else { throw CloudError.untrustedOrigin }
         guard configuration.identifier == nil else { throw CloudError.unsupportedSessionConfiguration }
         try Task.checkCancellation()
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.httpMethod = method ?? (body == nil ? "GET" : "POST")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
-            request.httpMethod = "POST"
             request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
@@ -128,6 +157,7 @@ public actor CloudApi {
         let profileId: String
         let token: String
         let mode: CloudMode?
+        let role: String?
     }
 
     private struct StandardResponse: Decodable {
