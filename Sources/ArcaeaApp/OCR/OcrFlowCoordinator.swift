@@ -24,10 +24,17 @@ final class OcrFlowCoordinator: ObservableObject {
 
     @Published var isPresented = false
     @Published var importPicker: ImportPicker? {
-        didSet { if importPicker != nil { isImportPickerPresented = true } }
+        didSet {
+            if importPicker != nil {
+                captureSelection()
+                isImportPickerPresented = true
+            }
+        }
     }
     @Published private(set) var isImportPickerPresented = false
-    @Published var showsFileImporter = false
+    @Published var showsFileImporter = false {
+        didSet { if showsFileImporter { captureSelection() } }
+    }
     @Published private(set) var imported: OcrImportedImage?
     @Published private(set) var displayImage: UIImage?
     @Published var selectedRegion: OcrRegionKind = .score
@@ -48,6 +55,22 @@ final class OcrFlowCoordinator: ObservableObject {
     @Published var showsDiagnostics = false
     @Published private(set) var isExporting = false
     @Published var notice: String?
+    @Published private(set) var batch: OcrBatch?
+    @Published private(set) var activeBatchItemID: UUID?
+    @Published private(set) var isBatchBusy = false
+    @Published var restoreBatchItemID: UUID?
+    @Published var showsBatchList = true
+    private var batchSession: OcrBatchSession?
+    private let batchRoot: URL
+    private var batchWrites: Task<Void, Error>?
+    private var batchGeneration = UUID()
+    private var applyingBatchItem = false
+    private var batchWriteError: Error?
+    private var editingBatchItem: OcrBatchItem?
+    private var selectionContext: (session: UUID?, batch: UUID?, generation: UUID)?
+
+    var batchEditable: Bool { batch?.status == .paused || batch?.status == .running }
+    var batchSelectionLimit: Int { max(1, 20 - (batchEditable ? (batch?.items.count ?? 0) : 0)) }
 
     private(set) var sessionSnapshot = CatalogSnapshot.empty
     private let store: AppStore
@@ -64,9 +87,10 @@ final class OcrFlowCoordinator: ObservableObject {
 
     var importSessionID: UUID? { sessionID }
 
-    init(store: AppStore, defaults: UserDefaults = .standard) {
+    init(store: AppStore, defaults: UserDefaults = .standard, batchRoot: URL = FilePaths.ocrBatchesRoot) {
         self.store = store
         self.defaults = defaults
+        self.batchRoot = batchRoot
         japanese = defaults.object(forKey: "ocr.enableJapanese") as? Bool ?? true
         theme = defaults.string(forKey: "ocr.theme").flatMap(Theme.init(rawValue:)) ?? .auto
     }
@@ -75,9 +99,16 @@ final class OcrFlowCoordinator: ObservableObject {
         guard store.catalogState == .ready, store.scoresState == .ready else { return }
         if isPresented || isDismissing { return }
         sessionID = UUID()
+        showsBatchList = true
         sessionSnapshot = store.snapshot
         store.isInOcrFlow = true
         isPresented = true
+        enqueueBatchWrite { [weak self] in
+            guard let self else { return }
+            let session = try self.durableBatchSession()
+            self.batch = try await session.load()
+            try self.store.refreshLocalState()
+        }
     }
 
     func importSharedImage(data: Data, suggestedName: String) {
@@ -100,6 +131,7 @@ final class OcrFlowCoordinator: ObservableObject {
 
     func importImage(data: Data, suggestedName: String) {
         guard isPresented, let identifier = sessionID else { return }
+        guard !isBatchBusy, !isImporting, activeBatchItemID == nil else { return }
         guard data.count <= OcrImageNormalizer.maxBytes else {
             notice = "图片超过 16 MB，请压缩或裁剪后重试。"
             return
@@ -158,7 +190,7 @@ final class OcrFlowCoordinator: ObservableObject {
                     guard let size, size <= OcrImageNormalizer.maxBytes else {
                         throw OcrImageNormalizer.ImportError.fileTooLarge
                     }
-                    let data = try Data(contentsOf: url)
+                    let data = try OcrBoundedFile.read(url, maximumBytes: OcrImageNormalizer.maxBytes)
                     guard data.count <= OcrImageNormalizer.maxBytes else {
                         throw OcrImageNormalizer.ImportError.fileTooLarge
                     }
@@ -167,6 +199,7 @@ final class OcrFlowCoordinator: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.sessionID == identifier else { return }
                 self.importTask = nil
+                self.isImporting = false
                 self.importImage(data: data, suggestedName: url.lastPathComponent)
             } catch {
                 guard let self, self.sessionID == identifier, !Task.isCancelled else { return }
@@ -184,6 +217,16 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importPickerDidDismiss() { isImportPickerPresented = false }
+
+    private func captureSelection() {
+        selectionContext = (sessionID, batch?.id, batchGeneration)
+    }
+
+    func selectionIsCurrent(session: UUID?) -> Bool {
+        guard let context = selectionContext else { return false }
+        return session != nil && context.session == session && context.session == sessionID &&
+            context.batch == batch?.id && context.generation == batchGeneration
+    }
 
     func pickerReadFinished(_ result: Result<(Data, String), Error>, session: UUID?) {
         guard session == sessionID, session != nil else { return }
@@ -209,12 +252,20 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importUIKitImage(_ image: UIImage, suggestedName: String) {
-        let pixelWidth = image.cgImage?.width ?? Int(image.size.width * image.scale)
-        let pixelHeight = image.cgImage?.height ?? Int(image.size.height * image.scale)
-        guard pixelWidth > 0, pixelHeight > 0 else {
-            notice = "无法读取图片。"
+        guard isPresented, !isBatchBusy, !isImporting, activeBatchItemID == nil else { return }
+        let scaledWidth = image.size.width * image.scale
+        let scaledHeight = image.size.height * image.scale
+        guard scaledWidth.isFinite, scaledHeight.isFinite,
+              scaledWidth > 0, scaledHeight > 0,
+              scaledWidth <= CGFloat(OcrImageNormalizer.maxPixelEdge),
+              scaledHeight <= CGFloat(OcrImageNormalizer.maxPixelEdge) else {
+            notice = OcrImageNormalizer.ImportError.tooManyPixels.localizedDescription
             return
         }
+        let pixelWidth = image.cgImage?.width ?? Int(image.size.width * image.scale)
+        let pixelHeight = image.cgImage?.height ?? Int(image.size.height * image.scale)
+        do { try Self.validateImageDimensions(width: pixelWidth, height: pixelHeight) }
+        catch { notice = error.localizedDescription; return }
         let swapsAxes: Bool
         switch image.imageOrientation {
         case .left, .leftMirrored, .right, .rightMirrored: swapsAxes = true
@@ -259,10 +310,15 @@ final class OcrFlowCoordinator: ObservableObject {
     func editRegions(returningTo state: OcrReturnState) {
         returnState = state
         resultState = nil
+        persistBatchItem(draft: state)
     }
 
     func leaveEditor() {
         guard !isRecognizing else { return }
+        if activeBatchItemID != nil {
+            runBatchAction { try await self.returnToBatchList() }
+            return
+        }
         if let state = returnState {
             returnState = nil
             resultState = state
@@ -284,6 +340,9 @@ final class OcrFlowCoordinator: ObservableObject {
         defaults.set(theme.rawValue, forKey: "ocr.theme")
         let snapshot = sessionSnapshot
         let recognition = UUID()
+        let batchIdentifier = batch?.id
+        let itemIdentifier = activeBatchItemID
+        let generation = batchGeneration
         recognitionID = recognition
         let enableJapanese = japanese
         let selectedTheme = theme.rawValue
@@ -294,11 +353,18 @@ final class OcrFlowCoordinator: ObservableObject {
         recognitionTask = Task { [weak self] in
             guard let self else { return }
             do {
+                try await self.waitForBatchWrites()
+                if self.activeBatchItemID != nil {
+                    try await self.persistCurrentBatchItem(status: .processing)
+                }
+                guard self.recognitionID == recognition, !Task.isCancelled else { return }
                 let output = try await self.runner.run(imported: imported, snapshot: snapshot, regions: regions,
                                                        theme: selectedTheme, japanese: enableJapanese, window: window) { [weak self] in
                     if self?.recognitionID == recognition { self?.progress = $0 }
                 }
-                guard self.sessionID == identifier, self.recognitionID == recognition, !Task.isCancelled else { return }
+                guard self.sessionID == identifier, self.recognitionID == recognition, !Task.isCancelled,
+                      self.batch?.id == batchIdentifier, self.activeBatchItemID == itemIdentifier,
+                      self.batchGeneration == generation else { return }
                 self.diagnostics = self.buildDiagnostics(imported: imported, mode: regions == nil ? "auto" : "region",
                                                         theme: selectedTheme, japanese: enableJapanese, elapsedMs: output.elapsedMs,
                                                         outcome: output.reading.verification, log: output.reading.debugLog,
@@ -307,13 +373,18 @@ final class OcrFlowCoordinator: ObservableObject {
                 self.recognitionID = nil
                 self.recognitionTask = nil
                 self.resultState = .review(reading: output.reading)
+                self.persistBatchItem(draft: .review(reading: output.reading), reading: output.reading, status: .review)
             } catch is CancellationError {
-                guard self.sessionID == identifier, self.recognitionID == recognition else { return }
+                guard self.sessionID == identifier, self.recognitionID == recognition,
+                      self.batch?.id == batchIdentifier, self.activeBatchItemID == itemIdentifier,
+                      self.batchGeneration == generation else { return }
                 self.isRecognizing = false
                 self.recognitionID = nil
                 self.recognitionTask = nil
             } catch {
-                guard self.sessionID == identifier, self.recognitionID == recognition, !Task.isCancelled else { return }
+                guard self.sessionID == identifier, self.recognitionID == recognition, !Task.isCancelled,
+                      self.batch?.id == batchIdentifier, self.activeBatchItemID == itemIdentifier,
+                      self.batchGeneration == generation else { return }
                 let failure = error as? OcrRunFailure
                 self.diagnostics = self.buildDiagnostics(imported: imported, mode: regions == nil ? "auto" : "region",
                                                         theme: selectedTheme, japanese: enableJapanese, elapsedMs: failure?.elapsedMs ?? 0,
@@ -323,6 +394,7 @@ final class OcrFlowCoordinator: ObservableObject {
                 self.recognitionID = nil
                 self.recognitionTask = nil
                 self.resultState = .failure(message: error.localizedDescription)
+                self.persistBatchItem(status: .failed, error: error.localizedDescription)
             }
         }
     }
@@ -343,21 +415,40 @@ final class OcrFlowCoordinator: ObservableObject {
     func editScore(song: Song, chart: Chart, reading: OcrReading?, reviewTitle: String? = nil) {
         let draft = ScoreDraft(reading: reading, notes: chart.notes)
         resultState = draft.returnState(chartId: chart.id, reading: reading, reviewTitle: reviewTitle)
+        persistBatchItem(draft: resultState)
     }
 
     func scoreEditorActions(chartId: Int, reading: OcrReading?, reviewTitle: String?) -> OcrScoreEditorActions {
-        OcrScoreEditorActions(
+        var actions = OcrScoreEditorActions(
             showOriginal: { [weak self] _ in self?.showsOriginal = true },
             exportOriginal: { [weak self] _ in self?.exportOriginal() },
             editRegions: { [weak self] draft in
                 self?.editRegions(returningTo: draft.returnState(chartId: chartId, reading: reading, reviewTitle: reviewTitle))
             },
             showDiagnostics: { [weak self] _ in self?.showsDiagnostics = true },
-            cancel: { [weak self] _ in
+            cancel: { [weak self] draft in
+                self?.persistBatchItem(draft: draft.returnState(chartId: chartId, reading: reading, reviewTitle: reviewTitle))
                 self?.resultState = reading.map { .review(reading: $0) } ?? .failure(message: "已取消手动录分，可重新选择谱面。")
             },
             saved: { [weak self] in self?.finish() }
         )
+        if let itemID = activeBatchItemID, let batchID = batch?.id {
+            actions = OcrScoreEditorActions(showOriginal: actions.showOriginal, exportOriginal: actions.exportOriginal,
+                editRegions: actions.editRegions, showDiagnostics: actions.showDiagnostics, cancel: actions.cancel,
+                saved: {})
+            actions.draftChanged = { [weak self] draft in
+                guard let self, self.activeBatchItemID == itemID, self.batch?.id == batchID else { return }
+                self.persistBatchItem(draft: draft.returnState(chartId: chartId, reading: reading, reviewTitle: reviewTitle))
+            }
+            actions.stage = { [weak self] value, draft in
+                guard let self, self.activeBatchItemID == itemID, self.batch?.id == batchID else {
+                    throw OcrBatchStore.Failure.invalidItem
+                }
+                try await self.stageBatchScore(chartID: chartId, value: value,
+                    draft: draft.returnState(chartId: chartId, reading: reading, reviewTitle: reviewTitle))
+            }
+        }
+        return actions
     }
 
     func saveVerified(_ reading: OcrReading) {
@@ -366,6 +457,12 @@ final class OcrFlowCoordinator: ObservableObject {
             return
         }
         do {
+            if activeBatchItemID != nil {
+                runBatchAction {
+                    try await self.stageBatchScore(chartID: match.chart.id, value: verified, draft: nil)
+                }
+                return
+            }
             try store.saveScore(chart: match.chart, score: verified.value, judgments: verified.judgments, cleared: verified.cleared, source: .ocr)
             finish()
         } catch {
@@ -401,6 +498,11 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func finish() {
+        if activeBatchItemID != nil, batchEditable, !isBatchBusy {
+            runBatchAction { try await self.pauseBatch(dismiss: true) }
+            return
+        }
+        guard !isBatchBusy, !isImporting else { return }
         if isPresented { isDismissing = true }
         cancelRecognition()
         importTask?.cancel()
@@ -408,6 +510,7 @@ final class OcrFlowCoordinator: ObservableObject {
         importTask = nil
         exportTask = nil
         sessionID = nil
+        selectionContext = nil
         importPicker = nil
         showsFileImporter = false
         isImportPickerPresented = false
@@ -444,6 +547,10 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     private func persistBoxes() {
+        if activeBatchItemID != nil {
+            if !applyingBatchItem { persistBatchItem() }
+            return
+        }
         guard let imported, boxes.count == OcrRegionKind.allCases.count else { return }
         let saved = Dictionary(uniqueKeysWithValues: boxes.map { ($0.key.rawValue, $0.value.clamped()) })
         if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: boxKey(imported)) }
@@ -466,5 +573,295 @@ final class OcrFlowCoordinator: ObservableObject {
         return OcrDiagnostics.appendLocalMapping(baseLog: base, catalogVersion: sessionSnapshot.version,
                                                 catalogSynced: sessionSnapshot.synced, reading: reading, matched: match,
                                                 verified: match.flatMap { reading.verifiedScore(localChart: $0.chart) })
+    }
+
+    static func validateImageDimensions(width: Int, height: Int) throws {
+        guard width > 0, height > 0, width <= OcrImageNormalizer.maxPixelEdge,
+              height <= OcrImageNormalizer.maxPixelEdge,
+              width <= OcrImageNormalizer.maxPixelCount / height else {
+            throw OcrImageNormalizer.ImportError.tooManyPixels
+        }
+    }
+
+    private func durableBatchSession() throws -> OcrBatchSession {
+        if let batchSession { return batchSession }
+        let session = try OcrBatchSession(root: batchRoot, databaseURL: store.scoresDatabaseURL)
+        batchSession = session
+        return session
+    }
+
+    private func enqueueBatchWrite(_ operation: @escaping @MainActor () async throws -> Void) {
+        let previous = batchWrites
+        batchWrites = Task { @MainActor [weak self] in
+            _ = try? await previous?.value
+            do {
+                try await operation()
+                self?.batchWriteError = nil
+            } catch {
+                self?.batchWriteError = error
+                self?.notice = error.localizedDescription
+                throw error
+            }
+        }
+    }
+
+    func waitForBatchWrites() async throws {
+        try await batchWrites?.value
+        if let batchWriteError { throw batchWriteError }
+    }
+
+    func runBatchAction(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !isBatchBusy, !isImporting, !isExporting else { return }
+        isBatchBusy = true
+        Task { @MainActor in
+            defer { self.isBatchBusy = false }
+            do { try await operation() }
+            catch {
+                self.notice = error.localizedDescription
+                if let session = self.batchSession, let accepted = try? await session.load() { self.batch = accepted }
+                try? self.store.refreshLocalState()
+            }
+        }
+    }
+
+    func appendBatchData(_ data: Data, name: String) async throws {
+        try await waitForBatchWrites()
+        guard activeBatchItemID == nil, !isRecognizing else { throw OcrBatchStore.Failure.invalidItem }
+        batch = try await durableBatchSession().append(data: data, name: name)
+        showsBatchList = true
+    }
+
+    func appendBatchFiles(_ urls: [URL], suggestedName: String? = nil) async throws {
+        try await waitForBatchWrites()
+        guard activeBatchItemID == nil else { throw OcrBatchStore.Failure.invalidItem }
+        let service = try durableBatchSession()
+        let remaining = batchSelectionLimit
+        defer { restoreBatchItemID = nil }
+        var errors: [String] = []
+        for url in urls.prefix(remaining) {
+            do {
+                if let id = restoreBatchItemID {
+                    batch = try await service.restore(id, file: url)
+                    restoreBatchItemID = nil
+                    break
+                }
+                batch = try await service.append(file: url, name: suggestedName)
+            } catch { errors.append("\(suggestedName ?? url.lastPathComponent) · \(error.localizedDescription)") }
+        }
+        if urls.count > remaining { errors.append("超过本批剩余名额的图片未加入。") }
+        if !errors.isEmpty { notice = errors.joined(separator: "\n") }
+        showsBatchList = true
+    }
+
+    func importProviders(_ providers: [NSItemProvider], forceBatch: Bool = false) {
+        guard !isImporting, !isBatchBusy, activeBatchItemID == nil, let sessionID else { return }
+        importPicker = nil
+        isImporting = true
+        let generation = batchGeneration
+        importTask = Task { @MainActor in
+            var handedToSingleImport = false
+            defer {
+                if !handedToSingleImport {
+                    self.isImporting = false
+                    self.importTask = nil
+                }
+            }
+            do { try await self.waitForBatchWrites() }
+            catch { self.notice = error.localizedDescription; return }
+            let remaining = self.batchSelectionLimit
+            var expectedBatchID = self.batch?.id
+            let single = providers.count == 1 && !forceBatch && !self.batchEditable && self.batch?.status != .submitting
+            var errors: [String] = []
+            for provider in providers.prefix(remaining) {
+                guard self.sessionID == sessionID, self.batchGeneration == generation,
+                      self.batch?.id == expectedBatchID, !Task.isCancelled else { return }
+                do {
+                    let temporary = try await OcrProviderFileReader().read(provider)
+                    defer { try? FileManager.default.removeItem(at: temporary) }
+                    guard self.sessionID == sessionID, self.batchGeneration == generation,
+                          self.batch?.id == expectedBatchID, !Task.isCancelled else { return }
+                    if single {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            try OcrBoundedFile.read(temporary, maximumBytes: OcrImageNormalizer.maxBytes)
+                        }.value
+                        guard self.sessionID == sessionID, self.batchGeneration == generation,
+                              self.batch?.id == expectedBatchID, !Task.isCancelled else { return }
+                        handedToSingleImport = true
+                        self.isImporting = false
+                        self.importTask = nil
+                        self.importImage(data: data, suggestedName: provider.suggestedName ?? temporary.lastPathComponent)
+                        return
+                    }
+                    try await self.appendBatchFiles([temporary], suggestedName: provider.suggestedName)
+                    expectedBatchID = self.batch?.id
+                    if let notice = self.notice { errors.append(notice); self.notice = nil }
+                } catch {
+                    errors.append("\(provider.suggestedName ?? "图片") · \(error.localizedDescription)")
+                    if (error as? URLError)?.code == .timedOut {
+                        errors.append("读取超时，尚未读取的图片可重新追加。")
+                        break
+                    }
+                }
+            }
+            if providers.count > remaining { errors.append("超过本批剩余名额的图片未加入。") }
+            if !errors.isEmpty { self.notice = errors.joined(separator: "\n") }
+        }
+    }
+
+    func openBatchItem(_ id: UUID) async throws {
+        try await waitForBatchWrites()
+        guard batchEditable, let item = batch?.items.first(where: { $0.id == id }),
+              item.duplicateOf == nil else { throw OcrBatchStore.Failure.invalidItem }
+        cancelRecognition()
+        releaseBatchImage()
+        batch = try await durableBatchSession().running(true)
+        activeBatchItemID = id
+        editingBatchItem = item
+        diagnostics = item.diagnostics
+        applyingBatchItem = true
+        boxes = item.boxes
+        applyingBatchItem = false
+        if item.status == .confirmed {
+            batch = try await durableBatchSession().retry(id)
+            editingBatchItem = batch?.items.first { $0.id == id }
+        }
+        let image = try await durableBatchSession().image(id)
+        let display = await Task.detached(priority: .userInitiated) {
+            OcrImageNormalizer().decodeDisplayCGImage(from: image.fileURL)
+        }.value
+        guard let display else {
+            resultState = item.draft ?? item.reading.map { .review(reading: $0) } ?? .failure(message: "图片缺失，请从批次清单重选原图或移除。")
+            return
+        }
+        imported = image
+        displayImage = UIImage(cgImage: display)
+        restoreViewport()
+        resultState = item.draft ?? item.reading.map { .review(reading: $0) }
+    }
+
+    private func persistBatchItem(draft: OcrReturnState? = nil, reading: OcrReading? = nil,
+                                  status: OcrBatchItemStatus? = nil, error: String? = nil) {
+        guard !applyingBatchItem, batchEditable, var item = editingBatchItem,
+              item.id == activeBatchItemID else { return }
+        item.boxes = boxes
+        item.diagnostics = diagnostics
+        if let draft { item.draft = draft }
+        if let reading { item.reading = reading }
+        if let status { item.status = status }
+        item.error = error
+        editingBatchItem = item
+        let acceptedItem = item
+        let generation = batchGeneration
+        enqueueBatchWrite { [weak self] in
+            guard let self, self.batchGeneration == generation else { return }
+            self.batch = try await self.durableBatchSession().save(acceptedItem)
+        }
+    }
+
+    private func persistCurrentBatchItem(status: OcrBatchItemStatus? = nil) async throws {
+        persistBatchItem(status: status)
+        try await waitForBatchWrites()
+    }
+
+    func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?) async throws {
+        let controlsBusy = !isBatchBusy
+        if controlsBusy { isBatchBusy = true }
+        defer { if controlsBusy { isBatchBusy = false } }
+        try await waitForBatchWrites()
+        guard batchEditable, !isExporting, var item = editingBatchItem, item.id == activeBatchItemID else {
+            throw OcrBatchStore.Failure.invalidItem
+        }
+        item.boxes = boxes
+        item.diagnostics = diagnostics
+        if let draft { item.draft = draft }
+        item.status = .confirmed
+        item.error = nil
+        item.confirmedRecord = ScoreRecord(chartID: chartID, score: value.value,
+            updatedAt: item.confirmedRecord?.updatedAt ?? value.updatedAt,
+            pure: value.judgments?.pure, shinyPure: value.judgments?.shinyPure,
+            far: value.judgments?.far, lost: value.judgments?.lost, cleared: value.cleared)
+        batch = try await durableBatchSession().save(item)
+        releaseBatchImage()
+        if let next = batch?.items.first(where: { $0.status == .ready || $0.status == .review }) {
+            try await openBatchItem(next.id)
+        }
+    }
+
+    private func releaseBatchImage() {
+        applyingBatchItem = true
+        activeBatchItemID = nil
+        editingBatchItem = nil
+        imported = nil
+        displayImage = nil
+        resultState = nil
+        returnState = nil
+        boxes = [:]
+        diagnostics = ""
+        showsOriginal = false
+        showsDiagnostics = false
+        applyingBatchItem = false
+    }
+
+    func returnToBatchList() async throws {
+        cancelRecognition()
+        try await persistCurrentBatchItem()
+        batch = try await durableBatchSession().running(false)
+        releaseBatchImage()
+    }
+
+    func pauseBatch(dismiss: Bool) async throws {
+        try await returnToBatchList()
+        if dismiss {
+            isBatchBusy = false
+            finish()
+        }
+    }
+
+    func backgroundBatch() {
+        guard batchEditable, !isBatchBusy, !isImporting, !isExporting else { return }
+        let background = UIApplication.shared.beginBackgroundTask(withName: "保存结算图批次", expirationHandler: nil)
+        runBatchAction {
+            defer {
+                if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+            }
+            try await self.pauseBatch(dismiss: false)
+        }
+    }
+
+    func changeBatchItem(_ id: UUID, action: String) async throws {
+        cancelRecognition()
+        try await waitForBatchWrites()
+        let service = try durableBatchSession()
+        switch action {
+        case "retry": batch = try await service.retry(id)
+        case "remove": batch = try await service.remove(id)
+        default: batch = try await service.skip(id)
+        }
+        if activeBatchItemID == id { releaseBatchImage() }
+    }
+
+    func cancelBatch() async throws {
+        try await waitForBatchWrites()
+        cancelRecognition()
+        batchGeneration = UUID()
+        batch = try await durableBatchSession().cancel()
+        releaseBatchImage()
+    }
+
+    func resumeBatchReview() async throws {
+        try await waitForBatchWrites()
+        batch = try await durableBatchSession().resumeReview()
+    }
+
+    func confirmBatch() async throws {
+        try await waitForBatchWrites()
+        guard activeBatchItemID == nil, !isRecognizing, !isImporting, !isExporting else { throw OcrBatchStore.Failure.invalidItem }
+        do {
+            batch = try await durableBatchSession().confirm(songs: sessionSnapshot.songs)
+            try store.refreshLocalState()
+        } catch {
+            try? store.refreshLocalState()
+            throw error
+        }
     }
 }

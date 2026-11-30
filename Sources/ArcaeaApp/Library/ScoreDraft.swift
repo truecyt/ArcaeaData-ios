@@ -1,7 +1,7 @@
 import ArcaeaCore
 import Foundation
 
-struct ScoreDraft {
+struct ScoreDraft: Equatable {
     enum ClearStatus: CaseIterable, Hashable {
         case cleared
         case failed

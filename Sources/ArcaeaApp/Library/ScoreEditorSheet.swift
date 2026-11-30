@@ -8,6 +8,8 @@ struct OcrScoreEditorActions {
     let showDiagnostics: (ScoreDraft) -> Void
     let cancel: (ScoreDraft) -> Void
     let saved: () -> Void
+    var stage: ((LocalScore, ScoreDraft) async throws -> Void)? = nil
+    var draftChanged: ((ScoreDraft) -> Void)? = nil
 }
 
 @MainActor
@@ -27,6 +29,7 @@ struct ScoreEditorSheet: View {
     @FocusState private var focusedField: Field?
     @State private var draft: ScoreDraft
     @State private var actionError: String?
+    @State private var isSaving = false
 
     init(song: Song, chart: Chart, record: LocalScore?, initialDraft: ScoreDraft? = nil,
          ocrActions: OcrScoreEditorActions? = nil) {
@@ -129,7 +132,7 @@ struct ScoreEditorSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save)
+                    Button(isSaving ? "正在保存…" : (ocrActions?.stage == nil ? "保存" : "确认本张"), action: save)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -137,6 +140,9 @@ struct ScoreEditorSheet: View {
                 }
             }
         }
+        .disabled(isSaving)
+        .onChange(of: draft) { value in ocrActions?.draftChanged?(value) }
+        .onDisappear { ocrActions?.draftChanged?(draft) }
         .alert("无法完成操作", isPresented: showingActionError, presenting: actionError) { _ in
             Button("好", role: .cancel) {}
         } message: { error in
@@ -184,19 +190,35 @@ struct ScoreEditorSheet: View {
     }
 
     func saveDraft(_ draft: ScoreDraft, to store: AppStore) throws {
+        guard ocrActions?.stage == nil else { throw OcrBatchStore.Failure.invalidItem }
         let value = try draft.validatedScore()
         try store.saveScore(chart: chart, score: value.value, judgments: value.judgments, cleared: value.cleared,
                             source: ocrActions == nil ? .manual : .ocr)
     }
 
-    private func save() {
-        do {
+    func saveDraftAwaitingStage(_ draft: ScoreDraft, to store: AppStore) async throws {
+        if let stage = ocrActions?.stage {
+            let value = try draft.validatedScore()
+            try await stage(LocalScore(value: value.value, judgments: value.judgments, cleared: value.cleared,
+                                       updatedAt: ScoreStore.currentTimestamp()), draft)
+        } else {
             try saveDraft(draft, to: store)
-            if let ocrActions { ocrActions.saved() }
-            else { dismiss() }
-        } catch {
-            actionError = error.localizedDescription
-            focusedField = nil
+        }
+    }
+
+    private func save() {
+        guard !isSaving else { return }
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                try await saveDraftAwaitingStage(draft, to: store)
+                if let ocrActions { ocrActions.saved() }
+                else { dismiss() }
+            } catch {
+                actionError = error.localizedDescription
+                focusedField = nil
+            }
         }
     }
 }

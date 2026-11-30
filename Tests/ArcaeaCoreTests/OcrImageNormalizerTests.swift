@@ -170,6 +170,27 @@ final class OcrImageNormalizerTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    func testRejectsPixelProductWithinBothEdgeLimitsAndAcceptsExactProductBoundary() throws {
+        let directory = try temporaryDirectory()
+        var encoded = [UInt8](try imageData(width: 40, height: 20))
+        let frame = try XCTUnwrap(encoded.indices.dropLast().first {
+            encoded[$0] == 0xff && [0xc0, 0xc1, 0xc2].contains(encoded[$0 + 1])
+        })
+        encoded[frame + 5] = UInt8(4_001 >> 8)
+        encoded[frame + 6] = UInt8(4_001 & 255)
+        encoded[frame + 7] = UInt8(6_000 >> 8)
+        encoded[frame + 8] = UInt8(6_000 & 255)
+        XCTAssertThrowsError(try OcrImageNormalizer().importImage(data: Data(encoded), suggestedName: "product.jpg",
+                                                                cacheDir: directory, now: now)) { error in
+            guard let error = error as? OcrImageNormalizer.ImportError, case .tooManyPixels = error else {
+                return XCTFail("Expected product limit before decoding, got \(error)")
+            }
+        }
+        let boundary = try OcrImageNormalizer().importImage(data: imageData(width: 6_000, height: 4_000),
+            suggestedName: "boundary.jpg", cacheDir: directory, now: now)
+        XCTAssertEqual(boundary.pixelWidth * boundary.pixelHeight, 24_000_000)
+    }
+
     func testHEICNormalizesToBoundedUprightJpegWhenSystemEncoderAvailable() throws {
         guard (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains(UTType.heic.identifier) == true else {
             throw XCTSkip("HEIC encoder unavailable on this simulator")

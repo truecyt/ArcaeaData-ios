@@ -11,6 +11,12 @@ struct OcrImportView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let batch = coordinator.batch {
+                    Section {
+                        Text(batch.status == .saved ? "上一批成绩已保存" : "未完成批次 · \(batch.items.count) 张")
+                        Button("查看批次清单") { coordinator.showsBatchList = true }
+                    }
+                }
                 Section {
                     Button {
                         coordinator.importPicker = .photos
@@ -32,9 +38,9 @@ struct OcrImportView: View {
                         Label("从文件导入", systemImage: "folder")
                     }
                 } footer: {
-                    Text("在游戏分享菜单中点复制，再回到这里从剪贴板导入。也支持相册、相机和文件中的单张 16 MB 以内图片。导入后可调整曲名、等级、分数、Far 和 Lost 五个识别区域。")
+                    Text("相册、文件和拖入支持批量导入。每批最多 20 张，每张 16 MiB，原图与识别图片合计 96 MiB。图片须在 2400 万像素及单边 16384 像素以内。相机和剪贴板可直接校对单张。")
                 }
-                .disabled(coordinator.isImporting)
+                .disabled(coordinator.isImporting || coordinator.isBatchBusy || coordinator.batch?.status == .submitting)
                 .listRowBackground(Ink.color(Ink.surface))
                 if coordinator.isImporting {
                     ProgressView("正在准备图片…")
@@ -47,7 +53,8 @@ struct OcrImportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: coordinator.finish)
+                    Button("关闭", action: coordinator.finish)
+                        .disabled(coordinator.isImporting || coordinator.isBatchBusy)
                 }
             }
         }
@@ -56,8 +63,8 @@ struct OcrImportView: View {
 
 @MainActor
 struct OcrPhotoPicker: UIViewControllerRepresentable {
-    var onReadStarted: () -> Void
-    var onResult: (Result<(Data, String), Error>) -> Void
+    var selectionLimit: Int
+    var onProviders: ([NSItemProvider]) -> Void
     var onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -65,7 +72,8 @@ struct OcrPhotoPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var configuration = PHPickerConfiguration(photoLibrary: .shared())
         configuration.filter = .images
-        configuration.selectionLimit = 1
+        configuration.selectionLimit = selectionLimit
+        configuration.selection = .ordered
         configuration.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = context.coordinator
@@ -82,35 +90,11 @@ struct OcrPhotoPicker: UIViewControllerRepresentable {
         init(parent: OcrPhotoPicker) { self.parent = parent }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            guard let provider = results.first?.itemProvider else {
+            guard !results.isEmpty else {
                 parent.onCancel()
                 return
             }
-            let completion = parent.onResult
-            parent.onReadStarted()
-            let type = provider.registeredTypeIdentifiers.first { identifier in
-                UTType(identifier)?.conforms(to: .image) == true
-            } ?? UTType.image.identifier
-            let suggestedName = provider.suggestedName
-            provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
-                let result: Result<(Data, String), Error>
-                do {
-                    if let error { throw error }
-                    guard let url else { throw OcrImageNormalizer.ImportError.invalidImage }
-                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                    guard let size, size <= OcrImageNormalizer.maxBytes else {
-                        throw OcrImageNormalizer.ImportError.fileTooLarge
-                    }
-                    let data = try Data(contentsOf: url)
-                    guard data.count <= OcrImageNormalizer.maxBytes else {
-                        throw OcrImageNormalizer.ImportError.fileTooLarge
-                    }
-                    result = .success((data, suggestedName ?? url.lastPathComponent))
-                } catch {
-                    result = .failure(error)
-                }
-                Task { @MainActor in completion(result) }
-            }
+            parent.onProviders(results.map(\.itemProvider))
         }
     }
 }

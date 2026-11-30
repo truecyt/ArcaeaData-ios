@@ -46,7 +46,7 @@ final class AppStore: ObservableObject {
 
     private let catalogRepository: CatalogRepository
     private let catalogSync: CatalogSync
-    private let scoresDatabaseURL: URL
+    let scoresDatabaseURL: URL
     private var scoreStore: ScoreStore?
     private var isLoadingCatalog = false
     private var checkingManually = false
@@ -308,11 +308,11 @@ final class AppStore: ObservableObject {
         precacheTask.cancel()
     }
 
-    func generateBest50Image() async throws -> URL {
+    func generateBest50Image(now: Date = Date()) async throws -> URL {
         let icons = GradeIcon.images.compactMapValues(\.cgImage)
         return try await Best50Renderer.generatePNG(best: localBest, covers: snapshot.covers, coverCache: coverCache,
                                                     gradeIconProvider: { icons[$0] }, outputDirectory: FilePaths.best50CacheDir,
-                                                    now: Date())
+                                                    now: now)
     }
 
     private func loadScores() {

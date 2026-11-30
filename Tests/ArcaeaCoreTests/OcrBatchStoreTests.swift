@@ -6,6 +6,24 @@ import XCTest
 @testable import ArcaeaCore
 
 final class OcrBatchStoreTests: XCTestCase {
+    func testRemoveMissingOriginalAlsoRemovesDuplicateReferencesAndPreservesOtherDrafts() throws {
+        let root = try directory()
+        let store = try OcrBatchStore(root: root)
+        try store.create()
+        let first = try store.append(data: image(seed: 0.2), suggestedName: "first.jpg").items[0]
+        try store.append(data: image(seed: 0.2), suggestedName: "duplicate.jpg")
+        var retained = try store.append(data: image(seed: 0.7), suggestedName: "keep.jpg").items[2]
+        retained.diagnostics = "keep"
+        try store.saveItem(retained)
+        try FileManager.default.removeItem(at: store.imageURL(itemID: first.id))
+        let removed = try store.remove(itemID: first.id)
+        XCTAssertEqual(removed.items, [retained])
+        XCTAssertEqual(try OcrBatchStore(root: root).load()?.items, [retained])
+        try store.skip(itemID: retained.id)
+        try store.freezeConfirmation()
+        XCTAssertThrowsError(try store.remove(itemID: retained.id))
+    }
+
     func testAppendDeduplicatesAndKeepsOlderImagesAndIndependentDraftsAcrossRestart() throws {
         let root = try directory()
         let store = try OcrBatchStore(root: root)

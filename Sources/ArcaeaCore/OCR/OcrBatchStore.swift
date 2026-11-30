@@ -222,6 +222,19 @@ public final class OcrBatchStore {
         return try batchFile(item.imagePath, batchID: batch.id)
     }
 
+    @discardableResult
+    public func remove(itemID: UUID) throws -> OcrBatch {
+        var batch = try editable()
+        guard let item = batch.items.first(where: { $0.id == itemID }), item.status != .processing else {
+            throw Failure.invalidItem
+        }
+        batch.items.removeAll { $0.id == itemID || $0.duplicateOf == itemID }
+        batch.updatedAt = Date()
+        try persist(batch)
+        try removeUnreferencedFiles(batch)
+        return batch
+    }
+
     public func importedImage(itemID: UUID) throws -> OcrImportedImage {
         guard let batch = try load(), let item = batch.items.first(where: { $0.id == itemID }) else {
             throw Failure.invalidItem

@@ -6,12 +6,15 @@ import UniformTypeIdentifiers
 @MainActor
 struct OcrFlowHost: View {
     @ObservedObject var coordinator: OcrFlowCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let session = coordinator.importSessionID
         Group {
             if let imported = coordinator.imported, let image = coordinator.displayImage {
                 OcrRegionEditorView(coordinator: coordinator, imported: imported, image: image)
+            } else if let batch = coordinator.batch, coordinator.showsBatchList {
+                OcrBatchView(coordinator: coordinator, batch: batch)
             } else {
                 OcrImportView(coordinator: coordinator)
             }
@@ -24,15 +27,21 @@ struct OcrFlowHost: View {
             switch picker {
             case .photos:
                 OcrPhotoPicker(
-                    onReadStarted: { coordinator.pickerReadStarted(session: session) },
-                    onResult: { coordinator.pickerReadFinished($0, session: session) },
+                    selectionLimit: coordinator.batchSelectionLimit,
+                    onProviders: {
+                        guard coordinator.selectionIsCurrent(session: session) else {
+                            coordinator.importPicker = nil
+                            return
+                        }
+                        coordinator.importProviders($0)
+                    },
                     onCancel: {
                         if coordinator.importSessionID == session { coordinator.importPicker = nil }
                     }
                 )
             case .camera:
                 OcrCameraPicker(onImage: { image in
-                    guard coordinator.importSessionID == session else { return }
+                    guard coordinator.selectionIsCurrent(session: session) else { return }
                     coordinator.importPicker = nil
                     coordinator.importUIKitImage(image, suggestedName: "camera.jpg")
                 }, onCancel: {
@@ -42,12 +51,14 @@ struct OcrFlowHost: View {
             }
         }
         .fileImporter(isPresented: $coordinator.showsFileImporter, allowedContentTypes: [.image],
-                      allowsMultipleSelection: false) { result in
-            guard coordinator.importSessionID == session else { return }
+                      allowsMultipleSelection: true) { result in
+            guard coordinator.selectionIsCurrent(session: session) else { return }
+            coordinator.showsFileImporter = false
             switch result {
             case let .success(urls):
-                if let url = urls.first { coordinator.importFile(url) }
+                coordinator.runBatchAction { try await coordinator.appendBatchFiles(urls) }
             case let .failure(error):
+                coordinator.restoreBatchItemID = nil
                 if (error as NSError).code != NSUserCancelledError { coordinator.notice = error.localizedDescription }
             }
         }
@@ -55,9 +66,19 @@ struct OcrFlowHost: View {
             if !value { coordinator.resultState = nil }
         })) {
             OcrResultSheets(coordinator: coordinator)
+                .disabled(coordinator.isBatchBusy || coordinator.isImporting || coordinator.isExporting)
                 .interactiveDismissDisabled(true)
         }
         .modifier(OcrAuxiliaryPresentation(coordinator: coordinator, isActive: coordinator.resultState == nil))
+        .onDrop(of: [UTType.image.identifier], isTargeted: nil) { providers in
+            guard !coordinator.isBatchBusy, !coordinator.isImporting, coordinator.activeBatchItemID == nil,
+                  coordinator.imported == nil, coordinator.batch?.status != .submitting else { return false }
+            coordinator.importProviders(providers, forceBatch: true)
+            return true
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { coordinator.backgroundBatch() }
+        }
         .interactiveDismissDisabled(true)
     }
 }
