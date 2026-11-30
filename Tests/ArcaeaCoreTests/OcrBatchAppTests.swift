@@ -145,6 +145,105 @@ final class OcrBatchAppTests: XCTestCase {
     }
 
     @MainActor
+    func testUnchangedConfirmationRetriesFailedLiveDraftAndBoxSaveBeforeAtomicCommit() async throws {
+        let app = try await makeApp()
+        let coordinator = OcrFlowCoordinator(store: app, batchRoot: batchRoot)
+        coordinator.beginImport()
+        try await coordinator.waitForBatchWrites()
+        try await coordinator.appendBatchData(imageData(.red), name: "first.png")
+        try await coordinator.appendBatchData(imageData(.blue), name: "next.png")
+        let ids = try XCTUnwrap(coordinator.batch?.items.map(\.id))
+        try await coordinator.openBatchItem(ids[0])
+        let song = try XCTUnwrap(app.snapshot.songs.first)
+        let chart = try XCTUnwrap(song.charts.first)
+        coordinator.editScore(song: song, chart: chart, reading: nil)
+        try await coordinator.waitForBatchWrites()
+        let actions = coordinator.scoreEditorActions(chartId: chart.id, reading: nil, reviewTitle: nil)
+        let editor = ScoreEditorSheet(song: song, chart: chart, record: nil, ocrActions: actions)
+        var draft = ScoreDraft(record: nil, notes: chart.notes)
+        draft.score = "9800000"
+        let manifest = batchRoot.appendingPathComponent("active.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        actions.draftChanged?(draft)
+        let box = OcrRegionBox(x: 0.1, y: 0.2, w: 0.3, h: 0.1)
+        coordinator.boxes[.score] = box
+        do {
+            try await coordinator.waitForBatchWrites()
+            XCTFail("Live autosave must observe the filesystem failure")
+        } catch {}
+        do {
+            try await editor.saveDraftAwaitingStage(draft, to: app)
+            XCTFail("Confirmation must still fail while the filesystem is blocked")
+        } catch {}
+        XCTAssertEqual(coordinator.activeBatchItemID, ids[0])
+        XCTAssertTrue(app.scores.isEmpty)
+        XCTAssertTrue(app.history.isEmpty)
+        try FileManager.default.removeItem(at: manifest)
+        try await editor.saveDraftAwaitingStage(draft, to: app)
+        XCTAssertEqual(coordinator.activeBatchItemID, ids[1])
+        XCTAssertEqual(coordinator.batch?.items[0].status, .confirmed)
+        XCTAssertEqual(coordinator.batch?.items[0].draft,
+            draft.returnState(chartId: chart.id, reading: nil, reviewTitle: nil))
+        XCTAssertEqual(coordinator.batch?.items[0].boxes[.score], box)
+        let persisted = try OcrBatchStore(root: batchRoot).load()
+        XCTAssertEqual(persisted?.items[0].confirmedRecord?.score, 9_800_000)
+        XCTAssertEqual(persisted?.items[0].boxes[.score], box)
+        XCTAssertTrue(app.scores.isEmpty)
+        XCTAssertTrue(app.history.isEmpty)
+        try await coordinator.returnToBatchList()
+        try await coordinator.changeBatchItem(ids[1], action: "skip")
+        try await coordinator.confirmBatch()
+        XCTAssertEqual(app.scores[chart.id]?.value, 9_800_000)
+        XCTAssertEqual(app.history.count, 1)
+        XCTAssertEqual(app.history.first?.source, .batchOCR)
+        coordinator.finish()
+    }
+
+    @MainActor
+    func testSameChartNextDraftChangesEditorIdentityWithoutDismissingResultPresentation() async throws {
+        let app = try await makeApp()
+        let song = try XCTUnwrap(app.snapshot.songs.first)
+        let chart = try XCTUnwrap(song.charts.first)
+        let producer = try OcrBatchStore(root: batchRoot)
+        try producer.create()
+        var first = try producer.append(data: imageData(.red), suggestedName: "first.png").items[0]
+        var second = try producer.append(data: imageData(.blue), suggestedName: "second.png").items[1]
+        var firstDraft = ScoreDraft(record: nil, notes: chart.notes)
+        firstDraft.score = "9800000"
+        var secondDraft = firstDraft
+        secondDraft.score = "9700000"
+        first.draft = firstDraft.returnState(chartId: chart.id, reading: nil, reviewTitle: nil)
+        first.status = .review
+        second.draft = secondDraft.returnState(chartId: chart.id, reading: nil, reviewTitle: nil)
+        second.status = .review
+        try producer.saveItem(first)
+        try producer.saveItem(second)
+        let coordinator = OcrFlowCoordinator(store: app, batchRoot: batchRoot)
+        coordinator.beginImport()
+        try await coordinator.waitForBatchWrites()
+        try await coordinator.openBatchItem(first.id)
+        let firstIdentity = coordinator.scoreEditorIdentity(chartID: chart.id)
+        XCTAssertEqual(coordinator.resultState, first.draft)
+        var observedStates: [OcrReturnState?] = []
+        let observation = coordinator.$resultState.sink { observedStates.append($0) }
+        defer { observation.cancel() }
+        let firstActions = coordinator.scoreEditorActions(chartId: chart.id, reading: nil, reviewTitle: nil)
+        let editor = ScoreEditorSheet(song: song, chart: chart, record: nil, ocrActions: firstActions)
+        try await editor.saveDraftAwaitingStage(firstDraft, to: app)
+        XCTAssertEqual(coordinator.activeBatchItemID, second.id)
+        XCTAssertNotEqual(coordinator.scoreEditorIdentity(chartID: chart.id), firstIdentity)
+        XCTAssertEqual(coordinator.resultState, second.draft)
+        XCTAssertTrue(observedStates.allSatisfy { $0 != nil })
+        firstActions.draftChanged?(firstDraft)
+        try await coordinator.waitForBatchWrites()
+        XCTAssertEqual(coordinator.batch?.items[1].draft, second.draft)
+        XCTAssertTrue(app.scores.isEmpty)
+        try await coordinator.pauseBatch(dismiss: false)
+        coordinator.finish()
+    }
+
+    @MainActor
     func testCameraPixelGuardRejectsOverflowAndProductLimit() throws {
         XCTAssertThrowsError(try OcrFlowCoordinator.validateImageDimensions(width: Int.max, height: 2))
         XCTAssertThrowsError(try OcrFlowCoordinator.validateImageDimensions(width: 6_000, height: 4_001))
@@ -360,7 +459,7 @@ final class OcrBatchAppTests: XCTestCase {
         try producer.saveItem(item)
         let frozen = try producer.freezeConfirmation()
         let disk = try ScoreStore(databaseURL: app.scoresDatabaseURL)
-        try disk.commitBatch(id: frozen.batchID, contentFingerprint: frozen.contentFingerprint,
+        _ = try disk.commitBatch(id: frozen.batchID, contentFingerprint: frozen.contentFingerprint,
             candidates: frozen.records.map { BatchScoreCandidate(chart: chart, record: $0) })
         let coordinator = OcrFlowCoordinator(store: app, batchRoot: batchRoot)
         coordinator.beginImport()

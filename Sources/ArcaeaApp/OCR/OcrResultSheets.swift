@@ -24,7 +24,7 @@ struct OcrResultSheets: View {
                                          initialDraft: ScoreDraft(returnState: state, notes: chart.notes),
                                          ocrActions: coordinator.scoreEditorActions(chartId: chartId, reading: reading,
                                                                                    reviewTitle: reviewTitle))
-                            .id(chartId)
+                            .id(coordinator.scoreEditorIdentity(chartID: chartId))
                     } else {
                         failure("当前识别曲库中没有此谱面，请重新选择。")
                     }

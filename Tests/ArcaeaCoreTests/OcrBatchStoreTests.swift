@@ -20,7 +20,7 @@ final class OcrBatchStoreTests: XCTestCase {
         XCTAssertEqual(removed.items, [retained])
         XCTAssertEqual(try OcrBatchStore(root: root).load()?.items, [retained])
         try store.skip(itemID: retained.id)
-        try store.freezeConfirmation()
+        _ = try store.freezeConfirmation()
         XCTAssertThrowsError(try store.remove(itemID: retained.id))
     }
 

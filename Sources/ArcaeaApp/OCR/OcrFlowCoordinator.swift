@@ -5,6 +5,12 @@ import UIKit
 
 @MainActor
 final class OcrFlowCoordinator: ObservableObject {
+    struct ScoreEditorIdentity: Hashable {
+        let batchID: UUID?
+        let itemID: UUID?
+        let chartID: Int
+    }
+
     enum ImportPicker: String, Identifiable {
         case photos, camera
         var id: String { rawValue }
@@ -67,6 +73,7 @@ final class OcrFlowCoordinator: ObservableObject {
     private var applyingBatchItem = false
     private var batchWriteError: Error?
     private var editingBatchItem: OcrBatchItem?
+    private var isStagingBatchItem = false
     private var selectionContext: (session: UUID?, batch: UUID?, generation: UUID)?
 
     var batchEditable: Bool { batch?.status == .paused || batch?.status == .running }
@@ -418,6 +425,11 @@ final class OcrFlowCoordinator: ObservableObject {
         persistBatchItem(draft: resultState)
     }
 
+    func scoreEditorIdentity(chartID: Int) -> ScoreEditorIdentity {
+        ScoreEditorIdentity(batchID: activeBatchItemID == nil ? nil : batch?.id,
+                            itemID: activeBatchItemID, chartID: chartID)
+    }
+
     func scoreEditorActions(chartId: Int, reading: OcrReading?, reviewTitle: String?) -> OcrScoreEditorActions {
         var actions = OcrScoreEditorActions(
             showOriginal: { [weak self] _ in self?.showsOriginal = true },
@@ -708,15 +720,17 @@ final class OcrFlowCoordinator: ObservableObject {
         }
     }
 
-    func openBatchItem(_ id: UUID) async throws {
+    func openBatchItem(_ id: UUID, preservingResultPresentation: Bool = false) async throws {
         try await waitForBatchWrites()
         guard batchEditable, let item = batch?.items.first(where: { $0.id == id }),
               item.duplicateOf == nil else { throw OcrBatchStore.Failure.invalidItem }
+        let nextResult = item.draft ?? item.reading.map { OcrReturnState.review(reading: $0) }
         cancelRecognition()
-        releaseBatchImage()
+        releaseBatchImage(keepingResultPresentation: preservingResultPresentation && nextResult != nil)
         batch = try await durableBatchSession().running(true)
         activeBatchItemID = id
         editingBatchItem = item
+        resultState = nextResult
         diagnostics = item.diagnostics
         applyingBatchItem = true
         boxes = item.boxes
@@ -741,7 +755,7 @@ final class OcrFlowCoordinator: ObservableObject {
 
     private func persistBatchItem(draft: OcrReturnState? = nil, reading: OcrReading? = nil,
                                   status: OcrBatchItemStatus? = nil, error: String? = nil) {
-        guard !applyingBatchItem, batchEditable, var item = editingBatchItem,
+        guard !applyingBatchItem, !isStagingBatchItem, batchEditable, var item = editingBatchItem,
               item.id == activeBatchItemID else { return }
         item.boxes = boxes
         item.diagnostics = diagnostics
@@ -764,9 +778,15 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?) async throws {
+        guard !isStagingBatchItem else { throw OcrBatchStore.Failure.invalidItem }
         let controlsBusy = !isBatchBusy
         if controlsBusy { isBatchBusy = true }
-        defer { if controlsBusy { isBatchBusy = false } }
+        persistBatchItem(draft: draft)
+        isStagingBatchItem = true
+        defer {
+            isStagingBatchItem = false
+            if controlsBusy { isBatchBusy = false }
+        }
         try await waitForBatchWrites()
         guard batchEditable, !isExporting, var item = editingBatchItem, item.id == activeBatchItemID else {
             throw OcrBatchStore.Failure.invalidItem
@@ -781,19 +801,20 @@ final class OcrFlowCoordinator: ObservableObject {
             pure: value.judgments?.pure, shinyPure: value.judgments?.shinyPure,
             far: value.judgments?.far, lost: value.judgments?.lost, cleared: value.cleared)
         batch = try await durableBatchSession().save(item)
-        releaseBatchImage()
         if let next = batch?.items.first(where: { $0.status == .ready || $0.status == .review }) {
-            try await openBatchItem(next.id)
+            try await openBatchItem(next.id, preservingResultPresentation: true)
+        } else {
+            releaseBatchImage()
         }
     }
 
-    private func releaseBatchImage() {
+    private func releaseBatchImage(keepingResultPresentation: Bool = false) {
         applyingBatchItem = true
         activeBatchItemID = nil
         editingBatchItem = nil
         imported = nil
         displayImage = nil
-        resultState = nil
+        if !keepingResultPresentation { resultState = nil }
         returnState = nil
         boxes = [:]
         diagnostics = ""
