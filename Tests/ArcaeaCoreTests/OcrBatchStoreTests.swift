@@ -263,6 +263,29 @@ final class OcrBatchStoreTests: XCTestCase {
         XCTAssertThrowsError(try OcrBatchStore(root: root).load())
     }
 
+    func testBatchDirectoryRejectsExistingRegularFileAndSymlink() throws {
+        let root = try directory()
+        let store = try OcrBatchStore(root: root)
+        let batch = try store.create()
+        let batchDirectory = root.appendingPathComponent(batch.id.uuidString)
+        let marker = Data("preserve existing file".utf8)
+        try marker.write(to: batchDirectory)
+        XCTAssertThrowsError(try store.append(data: image(), suggestedName: "blocked.jpg")) { error in
+            guard let failure = error as? OcrBatchStore.Failure,
+                  case .unsafePath = failure else { return XCTFail("Unexpected error \(error)") }
+        }
+        XCTAssertEqual(try Data(contentsOf: batchDirectory), marker)
+        try FileManager.default.removeItem(at: batchDirectory)
+        let outside = try directory()
+        try FileManager.default.createSymbolicLink(at: batchDirectory, withDestinationURL: outside)
+        XCTAssertThrowsError(try store.append(data: image(), suggestedName: "blocked.jpg")) { error in
+            guard let failure = error as? OcrBatchStore.Failure,
+                  case .unsafePath = failure else { return XCTFail("Unexpected error \(error)") }
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+        XCTAssertEqual(try store.load()?.items.count, 0)
+    }
+
     private func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

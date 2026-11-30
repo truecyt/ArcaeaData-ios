@@ -423,7 +423,11 @@ public final class OcrBatchStore {
 
     private func batchDirectory(_ id: UUID, create: Bool = false) throws -> URL {
         let directory = try rootFile(id.uuidString)
-        if create { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false) }
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: directory.path) {
+            guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw Failure.unsafePath }
+        } else if create {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
         return directory
     }
 
