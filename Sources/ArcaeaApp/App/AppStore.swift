@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor
 final class AppStore: ObservableObject {
+    let cloud = CloudStore()
     enum LoadState: Equatable {
         case loading
         case ready
@@ -118,6 +119,23 @@ final class AppStore: ObservableObject {
 
     func clearPlan(chartID: Int) throws {
         try mutateLocalState { try $0.removePlan(chartID: chartID) }
+    }
+
+    func readPracticeSyncState(identity: PracticeSyncIdentity) throws -> PracticeSyncRead {
+        guard let scoreStore else { throw ScoresUnavailable() }
+        return try scoreStore.readPracticeSyncState(identity: identity)
+    }
+
+    @discardableResult
+    func acknowledgePracticeSync(
+        context: PracticeSyncContext, plan: PracticeMergePlan, acceptedRevision: Int64
+    ) throws -> PracticeSyncAcknowledgment {
+        var result: PracticeSyncAcknowledgment?
+        try mutateLocalState {
+            result = try $0.acknowledgePracticeSync(context: context, plan: plan, acceptedRevision: acceptedRevision)
+        }
+        guard let result else { throw ScoresUnavailable() }
+        return result
     }
 
     func historyDetail(id: Int64) throws -> ScoreHistoryDetail {

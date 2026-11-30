@@ -6,7 +6,7 @@ struct LocalBestView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var ocr: OcrFlowCoordinator
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @StateObject private var cloud = CloudStore()
+    private var cloud: CloudStore { store.cloud }
     @State private var showsDeleteScores = false
     @State private var showsBest50 = false
     @State private var deletionPrompt: ScoreDeletionPrompt?

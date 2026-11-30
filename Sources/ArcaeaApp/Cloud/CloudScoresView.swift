@@ -13,6 +13,12 @@ struct CloudScoresView: View {
 
     var body: some View {
         List {
+            NavigationLink {
+                PracticeSyncView(cloud: cloud)
+            } label: {
+                Label("收藏与目标同步", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .cloudListRow()
             if let message = cloud.errorMessage {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(message)

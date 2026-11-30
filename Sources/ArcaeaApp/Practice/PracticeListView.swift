@@ -72,6 +72,13 @@ struct PracticeListView: View {
     var body: some View {
         List {
             Section {
+                NavigationLink {
+                    PracticeSyncView(cloud: store.cloud)
+                } label: {
+                    Label("收藏与目标同步", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            Section {
                 Picker("清单筛选", selection: $filter) {
                     ForEach(PracticeListFilter.allCases) { filter in Text(filter.label).tag(filter) }
                 }
