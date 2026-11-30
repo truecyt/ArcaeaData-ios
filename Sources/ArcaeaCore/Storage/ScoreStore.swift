@@ -101,6 +101,7 @@ public final class ScoreStore {
     ) throws -> PracticeSyncAcknowledgment {
         guard plan.conflicts.isEmpty else { throw PracticeSyncError.unresolvedConflicts }
         guard plan.revision >= 0, plan.revision <= PracticeSnapshot.maximumRevision,
+              context.baselineRevision.map({ plan.revision >= $0 }) ?? true,
               !plan.requiresUpload || plan.revision < PracticeSnapshot.maximumRevision,
               acceptedRevision == plan.revision + (plan.requiresUpload ? 1 : 0) else {
             throw PracticeSyncError.invalidRevision

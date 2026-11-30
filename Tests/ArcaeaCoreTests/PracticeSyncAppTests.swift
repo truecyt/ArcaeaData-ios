@@ -78,6 +78,27 @@ final class PracticeSyncAppTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedWritebackOfInheritedSnapshotPreservesConfirmedBaseline() async throws {
+        let (app, cloud, chart, webID) = try await fixture()
+        PracticeAppProtocol.server.install { _ in (200, self.standard(plans: [webID: ["favorite": true]])) }
+        await cloud.fetchPractice(store: app)
+        await cloud.confirmPractice(store: app)
+        let confirmed = try app.readPracticeSyncState(identity: identity)
+        PracticeAppProtocol.server.install { request in
+            request.httpMethod == "GET" ? (200, self.standard(plans: [:])) : (500, Data())
+        }
+        await cloud.fetchPractice(store: app)
+        XCTAssertTrue(try XCTUnwrap(cloud.practicePreview).plan.requiresUpload)
+        await cloud.confirmPractice(store: app)
+        XCTAssertEqual(PracticeAppProtocol.server.methods, ["GET", "PUT"])
+        XCTAssertNotNil(cloud.practiceErrorMessage)
+        let reopened = try ScoreStore(databaseURL: databaseURL).readPracticeSyncState(identity: identity)
+        XCTAssertEqual(reopened.baseline, confirmed.baseline)
+        XCTAssertEqual(reopened.localPlans, confirmed.localPlans)
+        XCTAssertEqual(app.plans[chart.id]?.favorite, true)
+    }
+
+    @MainActor
     func testConflictChoiceUsesCapturedFieldsAndPreservesInFlightEdit() async throws {
         let (app, cloud, chart, webID) = try await fixture()
         try app.setTarget(chart: chart, targetGrade: "EX")

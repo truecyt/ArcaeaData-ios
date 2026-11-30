@@ -158,6 +158,9 @@ public enum PracticeSync {
     public static func plan(snapshot: PracticeSnapshot, songs: [Song], catalog: CloudCatalog,
                             localPlans: [Int: ChartPlan], baseline: PracticeSyncBaseline? = nil,
                             resolutions: [String: PracticeConflictChoice] = [:]) throws -> PracticeMergePlan {
+        guard baseline.map({ snapshot.revision >= $0.remote.revision }) ?? true else {
+            throw PracticeSyncError.invalidRevision
+        }
         let mapping = chartMapping(songs: songs, catalog: catalog)
         let remote = try completedRemote(snapshot.practice, baseline: baseline?.remote.practice)
         var root = remote.object!
@@ -186,7 +189,7 @@ public enum PracticeSync {
                 let remoteChanged: Bool
                 if !hasConfirmedMapping { remoteChanged = providedRemote != nil }
                 else if field == .target { remoteChanged = !sameTargetMeaning(remoteValue, baseEntry[field.rawValue] ?? .null) }
-                else { remoteChanged = providedRemote != baseEntry[field.rawValue] }
+                else { remoteChanged = remoteValue != (baseEntry[field.rawValue] ?? .bool(false)) }
                 let valuesAgree = field == .target ? sameTargetMeaning(localValue, remoteValue) : localValue == remoteValue
                 var selected = remoteValue
                 if providedRemote == nil || (localChanged && !remoteChanged) { selected = localValue }
@@ -209,7 +212,7 @@ public enum PracticeSync {
         let merged = PracticeJSON.object(root)
         let mappedIDs = Set(mapping.values)
         return PracticeMergePlan(revision: snapshot.revision, startingLocalPlans: localPlans, mergedLocalPlans: localResult,
-            mergedPractice: merged, conflicts: conflicts, requiresUpload: merged != remote,
+            mergedPractice: merged, conflicts: conflicts, requiresUpload: merged != snapshot.practice,
             unmappedLocalCount: localPlans.keys.filter { mapping[$0] == nil }.count,
             unmappedRemoteCount: remotePlans.keys.filter { !mappedIDs.contains($0) }.count, chartMapping: mapping)
     }
@@ -221,7 +224,14 @@ public enum PracticeSync {
         var plans = oldRoot["plans"]?.object ?? [:]
         for (id, value) in incomingPlans {
             if let fields = value.object, var old = plans[id]?.object {
+                let previousTarget = old["target"]
                 for (key, field) in fields { old[key] = field }
+                if let target = fields["target"], let previousTarget,
+                   sameTargetMeaning(target, previousTarget), var preserved = previousTarget.object,
+                   let current = target.object {
+                    for (key, field) in current { preserved[key] = field }
+                    old["target"] = .object(preserved)
+                }
                 plans[id] = .object(old)
             } else { plans[id] = value }
         }

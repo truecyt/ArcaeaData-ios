@@ -89,7 +89,65 @@ final class PracticeSyncTests: XCTestCase {
         XCTAssertEqual(plan.mergedPractice.object?["plans"]?.object?["web"]?.object?["extension"], .bool(true))
         let omitted = try merge(try snapshot(#"{"schemaVersion":1,"plans":{}}"#, revision: 3), baseline.localPlans, baseline: baseline)
         XCTAssertEqual(omitted.mergedLocalPlans[1]?.targetScore, 9_800_000)
-        XCTAssertFalse(omitted.requiresUpload)
+        XCTAssertTrue(omitted.requiresUpload)
+        XCTAssertEqual(omitted.mergedPractice, base.practice)
+    }
+
+    func testConfirmedRevisionCannotMoveBackwardButEqualAndNewerRevisionsRemainValid() throws {
+        let base = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"score","value":9900000}}}}"#, revision: 5)
+        let baseline = PracticeSyncBaseline(remote: base, localPlans: [1: ChartPlan(targetScore: 9_900_000)])
+        let json = #"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"score","value":9800000}}}}"#
+        XCTAssertThrowsError(try merge(snapshot(json, revision: 4), baseline.localPlans, baseline: baseline)) { error in
+            XCTAssertEqual(error as? PracticeSyncError, .invalidRevision)
+        }
+        for revision in [Int64(5), Int64(6)] {
+            let plan = try merge(snapshot(json, revision: revision), baseline.localPlans, baseline: baseline)
+            XCTAssertEqual(plan.revision, revision)
+            XCTAssertEqual(plan.mergedLocalPlans[1]?.targetScore, 9_800_000)
+        }
+    }
+
+    func testBaselineRootExtensionsAndUnknownPlansRequireCompleteWriteback() throws {
+        let base = try snapshot(#"{"schemaVersion":1,"extension":{"keep":true},"plans":{"web":{"favorite":true,"metadata":[1,2]},"unknown":{"target":{"kind":"future","value":[]},"future":true}}}"#, revision: 5)
+        let baseline = PracticeSyncBaseline(remote: base, localPlans: [1: ChartPlan(favorite: true)])
+        let sparse = try snapshot(#"{"schemaVersion":1,"plans":{}}"#, revision: 6)
+        let plan = try merge(sparse, baseline.localPlans, baseline: baseline)
+        XCTAssertTrue(plan.requiresUpload)
+        XCTAssertTrue(plan.conflicts.isEmpty)
+        XCTAssertEqual(plan.mergedPractice, base.practice)
+        XCTAssertEqual(plan.unmappedRemoteCount, 1)
+    }
+
+    func testConfirmedMissingFavoriteAndExplicitFalseShareTheSameSemanticBaseline() throws {
+        let base = try snapshot(#"{"schemaVersion":1,"plans":{"web":{}}}"#, revision: 5)
+        let baseline = PracticeSyncBaseline(remote: base, localPlans: [1: ChartPlan()])
+        let remote = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"favorite":false}}}"#, revision: 6)
+        let local = [1: ChartPlan(favorite: true)]
+        let plan = try merge(remote, local, baseline: baseline)
+        XCTAssertTrue(plan.conflicts.isEmpty)
+        XCTAssertTrue(plan.requiresUpload)
+        XCTAssertEqual(plan.mergedLocalPlans[1]?.favorite, true)
+        XCTAssertEqual(plan.mergedPractice.object?["plans"]?.object?["web"]?.object?["favorite"], .bool(true))
+        XCTAssertEqual(try merge(remote, local).conflicts.map(\.field), [.favorite])
+    }
+
+    func testEqualTargetInheritsMissingExtensionsAndExplicitNewFieldsWin() throws {
+        let base = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"score","value":9900000,"note":"old","extra":{"v":1}}}}}"#, revision: 5)
+        let baseline = PracticeSyncBaseline(remote: base, localPlans: [1: ChartPlan(targetScore: 9_900_000)])
+        let remote = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"score","value":9900000,"note":"new"}}}}"#, revision: 6)
+        let plan = try merge(remote, baseline.localPlans, baseline: baseline)
+        let target = plan.mergedPractice.object?["plans"]?.object?["web"]?.object?["target"]?.object
+        XCTAssertTrue(plan.conflicts.isEmpty)
+        XCTAssertTrue(plan.requiresUpload)
+        XCTAssertEqual(target?["note"], .string("new"))
+        XCTAssertEqual(target?["extra"], .object(["v": .number(1)]))
+        let changedTargets = [#"{"kind":"score","value":9800000}"#, #"{"kind":"grade","value":"EX"}"#, "null"]
+        for changed in changedTargets {
+            let next = try snapshot("{\"schemaVersion\":1,\"plans\":{\"web\":{\"target\":\(changed)}}}", revision: 6)
+            let replaced = try merge(next, baseline.localPlans, baseline: baseline)
+            XCTAssertEqual(replaced.mergedPractice.object?["plans"]?.object?["web"]?.object?["target"], try PracticeJSON.read(Data(changed.utf8)))
+            XCTAssertFalse(replaced.requiresUpload)
+        }
     }
 
     func testTargetExtensionOnlyChangesKeepLocalSemanticEditsAndTombstonesPersist() throws {

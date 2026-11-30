@@ -3,6 +3,41 @@ import XCTest
 @testable import ArcaeaCore
 
 final class PracticeStorageTests: XCTestCase {
+    func testOlderFetchAndOlderUploadAcknowledgmentCannotReplaceConfirmedResourceAfterReopen() throws {
+        let url = try temporaryURL()
+        let store = try ScoreStore(databaseURL: url)
+        let initial = try store.readPracticeSyncState(identity: identity)
+        let resource = try PracticeSnapshot(revision: 5, practice: PracticeJSON.read(Data(#"{"schemaVersion":1,"extension":"confirmed","plans":{"web":{"favorite":true,"target":{"kind":"score","value":9900000}}}}"#.utf8)))
+        let initialPlan = try PracticeSync.plan(snapshot: resource, songs: songs, catalog: catalog, localPlans: initial.localPlans)
+        _ = try store.acknowledgePracticeSync(context: initial.context, plan: initialPlan, acceptedRevision: 5)
+        let confirmed = try store.readPracticeSyncState(identity: identity)
+        let oldResource = try PracticeSnapshot(revision: 4, practice: PracticeJSON.read(Data(#"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"score","value":9800000}}}}"#.utf8)))
+        XCTAssertThrowsError(try PracticeSync.plan(snapshot: oldResource, songs: songs, catalog: catalog, localPlans: confirmed.localPlans, baseline: confirmed.baseline))
+        let oldEmpty = try PracticeSnapshot(revision: 4, practice: PracticeJSON.read(Data(#"{"schemaVersion":1,"plans":{}}"#.utf8)))
+        let bypassedPlan = try PracticeSync.plan(snapshot: oldEmpty, songs: songs, catalog: catalog, localPlans: confirmed.localPlans)
+        XCTAssertTrue(bypassedPlan.requiresUpload)
+        XCTAssertThrowsError(try store.acknowledgePracticeSync(context: confirmed.context, plan: bypassedPlan, acceptedRevision: 5)) { error in
+            XCTAssertEqual(error as? PracticeSyncError, .invalidRevision)
+        }
+        let reopened = try ScoreStore(databaseURL: url).readPracticeSyncState(identity: identity)
+        XCTAssertEqual(reopened.baseline, confirmed.baseline)
+        XCTAssertEqual(reopened.localPlans, confirmed.localPlans)
+        XCTAssertEqual(reopened.context, confirmed.context)
+    }
+
+    func testEqualAndHigherConfirmedResourceRevisionsStillAcknowledge() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        for revision in [Int64(5), Int64(5), Int64(6)] {
+            let read = try store.readPracticeSyncState(identity: identity)
+            let resource = try PracticeSnapshot(revision: revision, practice: PracticeJSON.read(Data(#"{"schemaVersion":1,"plans":{"web":{"favorite":true}}}"#.utf8)))
+            let plan = try PracticeSync.plan(snapshot: resource, songs: songs, catalog: catalog, localPlans: read.localPlans, baseline: read.baseline)
+            XCTAssertFalse(plan.requiresUpload)
+            let accepted = try store.acknowledgePracticeSync(context: read.context, plan: plan, acceptedRevision: revision)
+            XCTAssertEqual(accepted.baseline.remote.revision, revision)
+            XCTAssertEqual(accepted.plans[1]?.favorite, true)
+        }
+    }
+
     func testAcknowledgmentProtectsIndependentInFlightFieldsAndPersistsAcceptedBaseline() throws {
         let url = try temporaryURL()
         let first = try ScoreStore(databaseURL: url)
