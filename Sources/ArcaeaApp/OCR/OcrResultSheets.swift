@@ -98,7 +98,7 @@ struct OcrResultSheets: View {
                 }
                 Section {
                     if verified != nil {
-                        Button("保存成绩") { coordinator.saveVerified(reading) }
+                        Button(coordinator.activeBatchItemID == nil ? "保存成绩" : "确认本张") { coordinator.saveVerified(reading) }
                     }
                     Button("手动校对") {
                         if let match {
