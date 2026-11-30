@@ -34,6 +34,10 @@ public enum FilePaths {
         caches.appendingPathComponent("ocr-imports", isDirectory: true)
     }
 
+    public static var ocrBatchesRoot: URL {
+        applicationSupport.appendingPathComponent("ocr-batches", isDirectory: true)
+    }
+
     public static func excludeFromBackup(_ url: URL) throws {
         var location = url
         var values = URLResourceValues()

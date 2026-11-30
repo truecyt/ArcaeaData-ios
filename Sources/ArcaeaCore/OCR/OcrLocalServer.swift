@@ -243,6 +243,12 @@ public final class OcrLocalServer: @unchecked Sendable {
                   let body = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                 return .failure(500, "Internal Server Error")
             }
+            if path == "/ocr/recognize.js" {
+                guard let protected = try? OcrScriptSafety.protect(body) else {
+                    return .failure(500, "OCR Safety Validation Failed")
+                }
+                return Response(contentType: resource.contentType, body: protected)
+            }
             return Response(contentType: resource.contentType, body: body)
         }
 

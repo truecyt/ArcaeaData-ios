@@ -22,28 +22,33 @@ public struct OcrImportedImage: Equatable, Sendable {
 public struct OcrImageNormalizer: Sendable {
     public static let maxBytes = 16 * 1024 * 1024
     public static let maxDisplayEdge = 2400
+    public static let maxPixelCount = 24_000_000
+    public static let maxPixelEdge = 16_384
 
     public enum ImportError: LocalizedError {
         case fileTooLarge
         case invalidImage
         case encodingFailed
+        case tooManyPixels
 
         public var errorDescription: String? {
             switch self {
             case .fileTooLarge: return "The image exceeds the 16 MB import limit."
             case .invalidImage: return "The selected file is not a complete, supported image."
             case .encodingFailed: return "The image could not be normalized for recognition."
+            case .tooManyPixels: return "The image exceeds the 24 megapixel or 16384 pixel edge import limit."
             }
         }
     }
 
     public init() {}
 
-    public func importImage(data: Data, suggestedName: String, cacheDir: URL, now: Date) throws -> OcrImportedImage {
+    public func importImage(data: Data, suggestedName: String, cacheDir: URL, now: Date,
+                            removeExpired: Bool = true) throws -> OcrImportedImage {
         guard data.count <= Self.maxBytes else { throw ImportError.fileTooLarge }
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         try? FilePaths.excludeFromBackup(cacheDir)
-        try removeExpiredFiles(in: cacheDir, now: now)
+        if removeExpired { try removeExpiredFiles(in: cacheDir, now: now) }
 
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
@@ -53,6 +58,8 @@ public struct OcrImageNormalizer: Sendable {
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
               width > 0, height > 0 else { throw ImportError.invalidImage }
+        guard width <= Self.maxPixelEdge, height <= Self.maxPixelEdge,
+              width <= Self.maxPixelCount / height else { throw ImportError.tooManyPixels }
 
         let sourceType = imageType as String
         let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1

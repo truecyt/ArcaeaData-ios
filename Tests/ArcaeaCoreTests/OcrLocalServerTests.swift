@@ -28,12 +28,18 @@ final class OcrLocalServerTests: XCTestCase {
             XCTAssertNil(response.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), path)
             if let directory, let filename {
                 let resource = try XCTUnwrap(Bundle.main.url(forResource: filename, withExtension: nil, subdirectory: directory))
-                XCTAssertEqual(body, try Data(contentsOf: resource), path)
+                let original = try Data(contentsOf: resource)
+                if path == "/ocr/recognize.js" {
+                    XCTAssertEqual(body, try OcrScriptSafety.protect(original), path)
+                    XCTAssertEqual(original.count, 90_002)
+                    XCTAssertEqual(try Data(contentsOf: resource), original)
+                } else {
+                    XCTAssertEqual(body, original, path)
+                }
             } else {
                 XCTAssertEqual(body, input)
                 XCTAssertEqual(response.value(forHTTPHeaderField: "Cache-Control"), "no-store")
             }
-            if path == "/ocr/recognize.js" { XCTAssertEqual(body.count, 90_002) }
             if path == "/ocr/tesseract-core-lstm.wasm.js" { XCTAssertEqual(body.count, 3_896_484) }
         }
     }

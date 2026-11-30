@@ -69,15 +69,7 @@ final class OcrWebRunner: NSObject, WKNavigationDelegate, WKScriptMessageHandler
                 startupTask = Task { [weak self, weak window] in
                     do {
                         let data = try await Task.detached(priority: .userInitiated) {
-                            let attributes = try imported.fileURL.resourceValues(forKeys: [.fileSizeKey])
-                            guard let fileSize = attributes.fileSize, fileSize <= OcrImageNormalizer.maxBytes else {
-                                throw OcrImageNormalizer.ImportError.fileTooLarge
-                            }
-                            let bytes = try Data(contentsOf: imported.fileURL)
-                            guard bytes.count <= OcrImageNormalizer.maxBytes else {
-                                throw OcrImageNormalizer.ImportError.fileTooLarge
-                            }
-                            return bytes
+                            try OcrBoundedFile.read(imported.fileURL, maximumBytes: OcrImageNormalizer.maxBytes)
                         }.value
                         try Task.checkCancellation()
                         let listeningPort = try await localServer.start(inputImageData: data)

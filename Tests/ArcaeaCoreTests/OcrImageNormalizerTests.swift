@@ -149,6 +149,41 @@ final class OcrImageNormalizerTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    func testDurableImportExplicitlyPreservesExpiredFiles() throws {
+        let directory = try temporaryDirectory()
+        let old = directory.appendingPathComponent("active.jpg")
+        try imageData(width: 40, height: 20).write(to: old)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-172_800)], ofItemAtPath: old.path)
+        _ = try OcrImageNormalizer().importImage(data: imageData(width: 40, height: 20), suggestedName: "append.jpg",
+                                                cacheDir: directory, now: now, removeExpired: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
+    }
+
+    func testRejectsExtremeJpegDimensionsBeforeDecode() throws {
+        let directory = try temporaryDirectory()
+        let data = try imageData(width: 16_385, height: 1)
+        XCTAssertThrowsError(try OcrImageNormalizer().importImage(data: data, suggestedName: "giant.jpg",
+                                                                cacheDir: directory, now: now)) { error in
+            guard let importError = error as? OcrImageNormalizer.ImportError,
+                  case .tooManyPixels = importError else { return XCTFail("Unexpected error \(error)") }
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    func testHEICNormalizesToBoundedUprightJpegWhenSystemEncoderAvailable() throws {
+        guard (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains(UTType.heic.identifier) == true else {
+            throw XCTSkip("HEIC encoder unavailable on this simulator")
+        }
+        let imported = try OcrImageNormalizer().importImage(
+            data: imageData(width: 40, height: 20, orientation: 6, type: UTType.heic.identifier),
+            suggestedName: "photo.heic", cacheDir: temporaryDirectory(), now: now, removeExpired: false
+        )
+        XCTAssertEqual(imported.pixelWidth, 20)
+        XCTAssertEqual(imported.pixelHeight, 40)
+        XCTAssertEqual(imported.fileURL.pathExtension, "jpg")
+        XCTAssertLessThanOrEqual(imported.byteCount, 16 * 1024 * 1024)
+    }
+
     func testDisplayDecodeHonorsSmallerRequestedLimitAndRejectsInvalidLimit() throws {
         let directory = try temporaryDirectory()
         let file = directory.appendingPathComponent("display.jpg")
