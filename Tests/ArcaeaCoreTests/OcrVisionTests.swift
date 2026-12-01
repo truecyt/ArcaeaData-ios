@@ -122,7 +122,34 @@ final class OcrVisionTests: XCTestCase {
         XCTAssertEqual(app.history.first?.source, .ocr)
     }
 
-    func testExtremelyWideAndThinCropsStayBoundedWithNumericBorder() throws {
+    func testContextualJudgmentsRequireTheExpectedLabelAndSameRow() {
+        let label = OcrVisionRecognizer.NumericRowObservation(text: "FAR", confidence: 0.9,
+            bounds: CGRect(x: 0.1, y: 0.4, width: 0.3, height: 0.3))
+        let number = OcrVisionRecognizer.NumericRowObservation(text: "11", confidence: 1,
+            bounds: CGRect(x: 0.7, y: 0.4, width: 0.2, height: 0.3))
+        let otherRow = OcrVisionRecognizer.NumericRowObservation(text: "12", confidence: 1,
+            bounds: CGRect(x: 0.7, y: 0.02, width: 0.2, height: 0.2))
+        let readings = OcrVisionRecognizer.contextualCandidates(field: .far,
+            observations: [label, number, otherRow], valueMinX: 0.5)
+        XCTAssertEqual(readings, [OcrTextCandidate(field: .far, text: "11", confidence: 0.9)])
+        XCTAssertTrue(OcrVisionRecognizer.contextualCandidates(field: .lost,
+            observations: [label, number], valueMinX: 0.5).isEmpty)
+        let wrongLabel = OcrVisionRecognizer.NumericRowObservation(text: "LOST 0", confidence: 1,
+            bounds: CGRect(x: 0.1, y: 0.4, width: 0.8, height: 0.3))
+        XCTAssertTrue(OcrVisionRecognizer.contextualCandidates(field: .far,
+            observations: [label, number, wrongLabel], valueMinX: 0.5).isEmpty)
+        let combined = OcrVisionRecognizer.NumericRowObservation(text: "FAR 1", confidence: 1,
+            bounds: CGRect(x: 0.1, y: 0.4, width: 0.8, height: 0.3))
+        XCTAssertEqual(OcrVisionRecognizer.contextualCandidates(field: .far,
+            observations: [combined], valueMinX: 0.5), [OcrTextCandidate(field: .far, text: "1", confidence: 1)])
+    }
+
+    func testExtremelyWideAndThinCropsStayWithin1280WithoutUpscaling() throws {
+        let selected = OcrRegionBox(x: 0.4, y: 0.2, w: 0.2, h: 0.1)
+        let expanded = OcrVisionRecognizer.contextualBox(selected)
+        XCTAssertEqual(expanded.y, selected.y)
+        XCTAssertEqual(expanded.h, selected.h)
+        XCTAssertEqual(expanded.x + expanded.w, selected.x + selected.w, accuracy: 0.00001)
         for size in [(16384, 1), (1, 16384), (64, 2)] {
             let context = try XCTUnwrap(CGContext(data: nil, width: size.0, height: size.1,
                 bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
@@ -131,10 +158,10 @@ final class OcrVisionTests: XCTestCase {
             XCTAssertLessThanOrEqual(max(crop.width, crop.height), 1280)
             XCTAssertLessThanOrEqual(crop.width, image.width)
             XCTAssertLessThanOrEqual(crop.height, image.height)
-            let padded = try XCTUnwrap(OcrVisionRecognizer.paddedNumericCrop(crop))
-            XCTAssertEqual(padded.width, crop.width + 32)
-            XCTAssertEqual(padded.height, crop.height + 32)
-            XCTAssertLessThanOrEqual(max(padded.width, padded.height), 1312)
+            let contextual = try XCTUnwrap(OcrVisionRecognizer.boundedCrop(image, box: expanded))
+            XCTAssertLessThanOrEqual(max(contextual.width, contextual.height), 1280)
+            XCTAssertLessThanOrEqual(contextual.width, image.width)
+            XCTAssertLessThanOrEqual(contextual.height, image.height)
         }
     }
 

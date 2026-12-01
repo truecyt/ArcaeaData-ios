@@ -7,6 +7,12 @@ import Vision
 private let ocrVisionWorker = DispatchQueue(label: "dev.chartarchive.arcaea.vision", qos: .userInitiated)
 
 struct OcrVisionRecognizer {
+    struct NumericRowObservation {
+        let text: String
+        let confidence: Float
+        let bounds: CGRect
+    }
+
     enum Failure: LocalizedError, Equatable {
         case timedOut
         case decoding
@@ -40,6 +46,7 @@ struct OcrVisionRecognizer {
             }.filter { !$0.isEmpty && $0.count <= 64 }).sorted().prefix(1024))
             let context = CIContext(options: [.cacheIntermediates: false])
             var candidates: [OcrTextCandidate] = []
+            var evidenceRegions = regions
             var logs = ["[Apple Vision] accurate revision=\(probe.revision) languages=\(Array(Set(languages)).sorted().joined(separator: ","))"]
             for field in OcrRegionKind.allCases {
                 try operation.checkCancellation()
@@ -49,27 +56,29 @@ struct OcrVisionRecognizer {
                     var originalResults: [OcrTextCandidate] = []
                     var additionalResults: [OcrTextCandidate] = []
                     let numeric = field == .score || field == .far || field == .lost
-                    let variants: [(name: String, level: VNRequestTextRecognitionLevel, contrast: Bool, padded: Bool)] = [
-                        ("accurate-color", .accurate, false, false),
-                        ("accurate-contrast", .accurate, true, false),
-                        ("fast-padded-color", .fast, false, true),
-                        ("fast-padded-contrast", .fast, true, true)
+                    let contextual = field == .far || field == .lost
+                    let contextBox = Self.contextualBox(box)
+                    let contextCrop = contextual ? Self.boundedCrop(image, box: contextBox) : nil
+                    let valueMinX = CGFloat((box.clamped().x - contextBox.x) / contextBox.w)
+                    let variants: [(name: String, contrast: Bool, contextual: Bool)] = [
+                        ("accurate-color", false, false),
+                        ("accurate-contrast", true, false),
+                        ("context-color", false, true),
+                        ("context-contrast", true, true)
                     ]
-                    for variant in variants.prefix(numeric ? variants.count : 1) {
+                    let variantCount = contextual ? 4 : (numeric ? 2 : 1)
+                    for variant in variants.prefix(variantCount) {
                         try operation.checkCancellation()
-                        var input: CGImage
+                        guard let source = variant.contextual ? contextCrop : crop else { continue }
+                        let input: CGImage
                         if variant.contrast {
-                            let filtered = CIImage(cgImage: crop).applyingFilter("CIColorControls",
+                            let filtered = CIImage(cgImage: source).applyingFilter("CIColorControls",
                                 parameters: [kCIInputSaturationKey: 0, kCIInputContrastKey: 1.8])
                             guard let contrast = context.createCGImage(filtered, from: filtered.extent) else { continue }
                             input = contrast
-                        } else { input = crop }
-                        if variant.padded {
-                            guard let padded = Self.paddedNumericCrop(input) else { continue }
-                            input = padded
-                        }
+                        } else { input = source }
                         let request = VNRecognizeTextRequest()
-                        request.recognitionLevel = variant.level
+                        request.recognitionLevel = .accurate
                         request.recognitionLanguages = numeric ? ["en-US"] : Array(Set(languages)).sorted()
                         request.usesLanguageCorrection = !numeric
                         request.automaticallyDetectsLanguage = false
@@ -84,19 +93,36 @@ struct OcrVisionRecognizer {
                                 let position = String(format: "%.2f,%.2f,%.2f,%.2f", bounds.minX,
                                     bounds.minY, bounds.width, bounds.height)
                                 return observation.topCandidates(3).map { candidate in
-                                    "o\(index)[\(position)]=" + Self.numericDiagnostic(candidate.string, field: field)
+                                    let label = Self.judgmentLabel(candidate.string).map { "label-\($0):" } ?? ""
+                                    return "o\(index)[\(position)]=" + label + Self.numericDiagnostic(candidate.string, field: field)
                                         + "@\(String(format: "%.2f", candidate.confidence))"
                                 }
                             }
                             let elapsed = Int(Date().timeIntervalSince(requestStart) * 1000)
                             logs.append("numeric field=\(field.rawValue) pass=\(variant.name) revision=\(request.revision) size=\(input.width)x\(input.height) observations=\(observations.count) elapsedMs=\(elapsed) \(details.joined(separator: ","))")
                         }
-                        for observation in observations {
-                            for candidate in observation.topCandidates(3) {
-                                let result = OcrTextCandidate(field: field, text: candidate.string,
-                                    confidence: candidate.confidence)
-                                if variant.padded { additionalResults.append(result) }
-                                else { originalResults.append(result) }
+                        if variant.contextual {
+                            let rowObservations = observations.flatMap { observation in
+                                observation.topCandidates(3).map { candidate in
+                                    NumericRowObservation(text: candidate.string, confidence: candidate.confidence,
+                                        bounds: observation.boundingBox)
+                                }
+                            }
+                            let associated = Self.contextualCandidates(field: field, observations: rowObservations,
+                                valueMinX: valueMinX)
+                            additionalResults += associated
+                            if !associated.isEmpty { evidenceRegions[field] = contextBox }
+                            let values = associated.map { "\($0.text)@\(String(format: "%.2f", $0.confidence))" }
+                                .joined(separator: ",")
+                            let labels = Array(Set(rowObservations.compactMap { Self.judgmentLabel($0.text) }))
+                                .sorted().joined(separator: ",")
+                            logs.append("context field=\(field.rawValue) labels=\(labels) associated=\(associated.count) valueMinX=\(String(format: "%.2f", valueMinX)) \(values)")
+                        } else {
+                            for observation in observations {
+                                for candidate in observation.topCandidates(3) {
+                                    originalResults.append(OcrTextCandidate(field: field, text: candidate.string,
+                                        confidence: candidate.confidence))
+                                }
                             }
                         }
                         let lines = observations.compactMap { $0.topCandidates(1).first }
@@ -126,7 +152,7 @@ struct OcrVisionRecognizer {
             let cleared = try autoreleasepool { try Self.readClear(image: image, score: regions[.score],
                 operation: operation) }
             logs.append("elapsed=\(Int(Date().timeIntervalSince(start) * 1000))ms clear=\(cleared.map(String.init) ?? "unknown")")
-            return OcrCandidateFusion.resolve(candidates: candidates, regions: regions, songs: snapshot.songs,
+            return OcrCandidateFusion.resolve(candidates: candidates, regions: evidenceRegions, songs: snapshot.songs,
                 cleared: cleared, debugLog: OcrDiagnostics.clampLog(logs.joined(separator: "\n")))
         }
     }
@@ -148,16 +174,54 @@ struct OcrVisionRecognizer {
         return context.makeImage()
     }
 
-    static func paddedNumericCrop(_ image: CGImage) -> CGImage? {
-        guard max(image.width, image.height) <= 1280,
-              let context = CGContext(data: nil, width: image.width + 32, height: image.height + 32,
-                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.setFillColor(CGColor(gray: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: CGFloat(context.width), height: CGFloat(context.height)))
-        context.interpolationQuality = .none
-        context.draw(image, in: CGRect(x: 16, y: 16, width: CGFloat(image.width), height: CGFloat(image.height)))
-        return context.makeImage()
+    static func contextualBox(_ box: OcrRegionBox) -> OcrRegionBox {
+        let selected = box.clamped()
+        let left = max(0, selected.x - selected.w)
+        return OcrRegionBox(x: left, y: selected.y, w: selected.x + selected.w - left, h: selected.h)
+    }
+
+    static func contextualCandidates(field: OcrRegionKind, observations: [NumericRowObservation],
+                                     valueMinX: CGFloat) -> [OcrTextCandidate] {
+        guard field == .far || field == .lost else { return [] }
+        let expected = field.rawValue.uppercased()
+        let bounded = Array(observations.prefix(18))
+        if bounded.contains(where: { observation in
+            guard let label = judgmentLabel(observation.text) else { return false }
+            return label != expected
+        }) { return [] }
+        let labels = bounded.filter {
+            $0.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == expected
+                && $0.bounds.maxX <= valueMinX + 0.05
+        }
+        var values: [OcrTextCandidate] = []
+        for observation in bounded {
+            let text = observation.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if judgmentLabel(text) == expected, observation.bounds.minX < valueMinX,
+               observation.bounds.maxX > valueMinX,
+               let number = rowValue(String(text.dropFirst(expected.count)).trimmingCharacters(in: .whitespaces)) {
+                values.append(OcrTextCandidate(field: field, text: String(number), confidence: observation.confidence))
+            }
+            guard let number = rowValue(text), observation.bounds.midX >= valueMinX else { continue }
+            for label in labels where observation.bounds.minX >= label.bounds.maxX {
+                let overlap = min(label.bounds.maxY, observation.bounds.maxY)
+                    - max(label.bounds.minY, observation.bounds.minY)
+                guard overlap >= min(label.bounds.height, observation.bounds.height) * 0.5 else { continue }
+                values.append(OcrTextCandidate(field: field, text: String(number),
+                    confidence: min(label.confidence, observation.confidence)))
+            }
+        }
+        return rankedCandidates(values)
+    }
+
+    private static func rowValue(_ text: String) -> Int? {
+        guard !text.isEmpty, text.count <= 8, text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(text)
+    }
+
+    private static func judgmentLabel(_ raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard let range = text.range(of: "^(PURE|FAR|LOST)(?=\\s|[0-9]|$)", options: .regularExpression) else { return nil }
+        return String(text[range])
     }
 
     private static func rankedCandidates(_ candidates: [OcrTextCandidate]) -> [OcrTextCandidate] {
