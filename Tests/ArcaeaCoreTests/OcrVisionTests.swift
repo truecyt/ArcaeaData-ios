@@ -50,8 +50,13 @@ final class OcrVisionTests: XCTestCase {
                         regions: boxes, japanese: true)
                     record(fixture: fixture.name, engine: "Vision-\(pass)", reading: reading,
                         elapsed: Int64(Date().timeIntervalSince(start) * 1000), expected: (fixture.score, fixture.far, fixture.lost))
+                    print("OCR_NATIVE fixture=\(fixture.name) pass=\(pass)\n\(reading.debugLog)")
+                    XCTAssertEqual(reading.score, fixture.score, "\(fixture.name) Vision-\(pass) score")
+                    XCTAssertEqual(reading.far, fixture.far, "\(fixture.name) Vision-\(pass) Far")
+                    XCTAssertEqual(reading.lost, fixture.lost, "\(fixture.name) Vision-\(pass) Lost")
                 } catch {
                     print("OCR_SAMPLE fixture=\(fixture.name) engine=Vision-\(pass) failed=true elapsedMs=\(Int(Date().timeIntervalSince(start) * 1000))")
+                    XCTFail("\(fixture.name) Vision-\(pass) failed: \(error)")
                 }
             }
             for automatic in [false, true] {
@@ -117,7 +122,7 @@ final class OcrVisionTests: XCTestCase {
         XCTAssertEqual(app.history.first?.source, .ocr)
     }
 
-    func testExtremelyWideAndThinCropsStayWithin1280WithoutUpscaling() throws {
+    func testExtremelyWideAndThinCropsStayBoundedWithNumericBorder() throws {
         for size in [(16384, 1), (1, 16384), (64, 2)] {
             let context = try XCTUnwrap(CGContext(data: nil, width: size.0, height: size.1,
                 bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
@@ -126,6 +131,10 @@ final class OcrVisionTests: XCTestCase {
             XCTAssertLessThanOrEqual(max(crop.width, crop.height), 1280)
             XCTAssertLessThanOrEqual(crop.width, image.width)
             XCTAssertLessThanOrEqual(crop.height, image.height)
+            let padded = try XCTUnwrap(OcrVisionRecognizer.paddedNumericCrop(crop))
+            XCTAssertEqual(padded.width, crop.width + 32)
+            XCTAssertEqual(padded.height, crop.height + 32)
+            XCTAssertLessThanOrEqual(max(padded.width, padded.height), 1312)
         }
     }
 

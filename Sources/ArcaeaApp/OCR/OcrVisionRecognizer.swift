@@ -46,52 +46,79 @@ struct OcrVisionRecognizer {
                 guard let box = regions[field] else { continue }
                 let found: [OcrTextCandidate] = try autoreleasepool {
                     guard let crop = Self.boundedCrop(image, box: box) else { return [] }
-                    var results: [OcrTextCandidate] = []
+                    var originalResults: [OcrTextCandidate] = []
+                    var additionalResults: [OcrTextCandidate] = []
                     let numeric = field == .score || field == .far || field == .lost
-                    for variant in 0..<(numeric ? 2 : 1) {
+                    let variants: [(name: String, level: VNRequestTextRecognitionLevel, contrast: Bool, padded: Bool)] = [
+                        ("accurate-color", .accurate, false, false),
+                        ("accurate-contrast", .accurate, true, false),
+                        ("fast-padded-color", .fast, false, true),
+                        ("fast-padded-contrast", .fast, true, true)
+                    ]
+                    for variant in variants.prefix(numeric ? variants.count : 1) {
                         try operation.checkCancellation()
-                        let input: CGImage
-                        if variant == 1 {
+                        var input: CGImage
+                        if variant.contrast {
                             let filtered = CIImage(cgImage: crop).applyingFilter("CIColorControls",
                                 parameters: [kCIInputSaturationKey: 0, kCIInputContrastKey: 1.8])
                             guard let contrast = context.createCGImage(filtered, from: filtered.extent) else { continue }
                             input = contrast
                         } else { input = crop }
+                        if variant.padded {
+                            guard let padded = Self.paddedNumericCrop(input) else { continue }
+                            input = padded
+                        }
                         let request = VNRecognizeTextRequest()
-                        request.recognitionLevel = .accurate
+                        request.recognitionLevel = variant.level
                         request.recognitionLanguages = numeric ? ["en-US"] : Array(Set(languages)).sorted()
                         request.usesLanguageCorrection = !numeric
                         request.automaticallyDetectsLanguage = false
                         request.minimumTextHeight = 0.01
                         if field == .title { request.customWords = words }
+                        let requestStart = Date()
                         try operation.perform(request, image: input)
                         let observations = Array((request.results ?? []).prefix(6))
+                        if numeric {
+                            let details: [String] = observations.enumerated().flatMap { index, observation in
+                                let bounds = observation.boundingBox
+                                let position = String(format: "%.2f,%.2f,%.2f,%.2f", bounds.minX,
+                                    bounds.minY, bounds.width, bounds.height)
+                                return observation.topCandidates(3).map { candidate in
+                                    "o\(index)[\(position)]=" + Self.numericDiagnostic(candidate.string, field: field)
+                                        + "@\(String(format: "%.2f", candidate.confidence))"
+                                }
+                            }
+                            let elapsed = Int(Date().timeIntervalSince(requestStart) * 1000)
+                            logs.append("numeric field=\(field.rawValue) pass=\(variant.name) revision=\(request.revision) size=\(input.width)x\(input.height) observations=\(observations.count) elapsedMs=\(elapsed) \(details.joined(separator: ","))")
+                        }
                         for observation in observations {
                             for candidate in observation.topCandidates(3) {
-                                results.append(OcrTextCandidate(field: field, text: candidate.string,
-                                    confidence: candidate.confidence))
+                                let result = OcrTextCandidate(field: field, text: candidate.string,
+                                    confidence: candidate.confidence)
+                                if variant.padded { additionalResults.append(result) }
+                                else { originalResults.append(result) }
                             }
                         }
                         let lines = observations.compactMap { $0.topCandidates(1).first }
                         if field == .title, lines.count > 1 {
-                            results.append(OcrTextCandidate(field: field,
+                            originalResults.append(OcrTextCandidate(field: field,
                                 text: lines.map(\.string).joined(separator: " "),
                                 confidence: lines.map(\.confidence).min() ?? 0))
                         }
                     }
-                    var best: [String: OcrTextCandidate] = [:]
-                    for candidate in results where candidate.confidence >= 0.15 {
-                        if candidate.confidence > (best[candidate.text]?.confidence ?? -1) { best[candidate.text] = candidate }
+                    var retained = Self.rankedCandidates(originalResults)
+                    for candidate in Self.rankedCandidates(additionalResults) {
+                        if let index = retained.firstIndex(where: { $0.text == candidate.text }) {
+                            if candidate.confidence > retained[index].confidence { retained[index] = candidate }
+                        } else if retained.count < 12 { retained.append(candidate) }
                     }
-                    return Array(best.values.sorted {
-                        $0.confidence == $1.confidence ? $0.text < $1.text : $0.confidence > $1.confidence
-                    }.prefix(12))
+                    return retained
                 }
                 candidates += found
                 let numeric = field == .score || field == .far || field == .lost
-                let safeCandidates = found.prefix(5).map { candidate in
-                    let digits = candidate.text.filter { $0.isASCII && $0.isNumber }
-                    return "\(numeric && !digits.isEmpty ? String(digits.prefix(8)) : "text")@\(String(format: "%.2f", candidate.confidence))"
+                let safeCandidates = found.map { candidate in
+                    let value = numeric ? Self.numericDiagnostic(candidate.text, field: field) : "text"
+                    return "\(value)@\(String(format: "%.2f", candidate.confidence))"
                 }.joined(separator: ",")
                 logs.append("\(field.rawValue) candidates=\(found.count) \(safeCandidates)")
             }
@@ -100,7 +127,7 @@ struct OcrVisionRecognizer {
                 operation: operation) }
             logs.append("elapsed=\(Int(Date().timeIntervalSince(start) * 1000))ms clear=\(cleared.map(String.init) ?? "unknown")")
             return OcrCandidateFusion.resolve(candidates: candidates, regions: regions, songs: snapshot.songs,
-                cleared: cleared, debugLog: logs.joined(separator: "\n"))
+                cleared: cleared, debugLog: OcrDiagnostics.clampLog(logs.joined(separator: "\n")))
         }
     }
 
@@ -119,6 +146,46 @@ struct OcrVisionRecognizer {
         context.interpolationQuality = .high
         context.draw(crop, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         return context.makeImage()
+    }
+
+    static func paddedNumericCrop(_ image: CGImage) -> CGImage? {
+        guard max(image.width, image.height) <= 1280,
+              let context = CGContext(data: nil, width: image.width + 32, height: image.height + 32,
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: CGFloat(context.width), height: CGFloat(context.height)))
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 16, y: 16, width: CGFloat(image.width), height: CGFloat(image.height)))
+        return context.makeImage()
+    }
+
+    private static func rankedCandidates(_ candidates: [OcrTextCandidate]) -> [OcrTextCandidate] {
+        var best: [String: OcrTextCandidate] = [:]
+        for candidate in candidates where candidate.confidence >= 0.15 {
+            if candidate.confidence > (best[candidate.text]?.confidence ?? -1) { best[candidate.text] = candidate }
+        }
+        return Array(best.values.sorted {
+            $0.confidence == $1.confidence ? $0.text < $1.text : $0.confidence > $1.confidence
+        }.prefix(12))
+    }
+
+    private static func numericDiagnostic(_ raw: String, field: OcrRegionKind) -> String {
+        let text = raw.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "(?i)\\b(?:far|lost|score)\\b", with: "", options: .regularExpression)
+        let separators = " ,.'’\n\t"
+        if text.allSatisfy({ $0.isASCII && ($0.isNumber || separators.contains($0)) }) {
+            let digits = text.filter(\.isNumber)
+            guard !digits.isEmpty else { return "rejected:no-digits" }
+            guard digits.count <= 8, let value = Int(digits) else { return "rejected:digit-count" }
+            guard field != .score || value <= 10_100_000 else { return "rejected:score-range" }
+            return "number:\(value)"
+        }
+        if text.allSatisfy({ $0.isASCII && ($0.isNumber || "Il|Oo".contains($0) || separators.contains($0)) }) {
+            let pattern = text.filter { !separators.contains($0) }
+            return "rejected:glyph-\(String(pattern.prefix(16)))"
+        }
+        return "rejected:non-numeric(chars=\(text.count))"
     }
 
     private static func readClear(image: CGImage, score: OcrRegionBox?, operation: OcrVisionOperation<OcrReading>) throws -> Bool? {
