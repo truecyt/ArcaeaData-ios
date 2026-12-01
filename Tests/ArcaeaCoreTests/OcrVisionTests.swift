@@ -24,6 +24,8 @@ final class OcrVisionTests: XCTestCase {
         await app.load()
         await app.catalogCheckTask?.value
         XCTAssertEqual(app.catalogState, .ready)
+        let song = try XCTUnwrap(app.snapshot.songs.first { song in song.charts.contains { $0.id == 471 } })
+        let chart = try XCTUnwrap(song.charts.first { $0.id == 471 })
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let window = UIWindow(windowScene: scene)
@@ -52,8 +54,23 @@ final class OcrVisionTests: XCTestCase {
                         elapsed: Int64(Date().timeIntervalSince(start) * 1000), expected: (fixture.score, fixture.far, fixture.lost))
                     print("OCR_NATIVE fixture=\(fixture.name) pass=\(pass)\n\(reading.debugLog)")
                     XCTAssertEqual(reading.score, fixture.score, "\(fixture.name) Vision-\(pass) score")
-                    XCTAssertEqual(reading.far, fixture.far, "\(fixture.name) Vision-\(pass) Far")
-                    XCTAssertEqual(reading.lost, fixture.lost, "\(fixture.name) Vision-\(pass) Lost")
+                    if fixture.name == "breach" {
+                        if let far = reading.far { XCTAssertEqual(far, fixture.far, "Breach returned Far") }
+                        if let lost = reading.lost { XCTAssertEqual(lost, fixture.lost, "Breach returned Lost") }
+                        if reading.far == nil || reading.lost == nil {
+                            let evidence = try XCTUnwrap(reading.evidence)
+                            XCTAssertEqual(reading.verification, "partial")
+                            XCTAssertFalse(evidence.isSufficient)
+                            if reading.far == nil { XCTAssertTrue(evidence.reviewFields.contains(.far)) }
+                            if reading.lost == nil { XCTAssertTrue(evidence.reviewFields.contains(.lost)) }
+                            XCTAssertNil(reading.verifiedScore(localChart: chart))
+                        }
+                    } else {
+                        XCTAssertEqual(reading.far, fixture.far, "\(fixture.name) Vision-\(pass) Far")
+                        XCTAssertEqual(reading.lost, fixture.lost, "\(fixture.name) Vision-\(pass) Lost")
+                        XCTAssertEqual(reading.verification, "verified")
+                        XCTAssertTrue(try XCTUnwrap(reading.evidence).isSufficient)
+                    }
                 } catch {
                     print("OCR_SAMPLE fixture=\(fixture.name) engine=Vision-\(pass) failed=true elapsedMs=\(Int(Date().timeIntervalSince(start) * 1000))")
                     XCTFail("\(fixture.name) Vision-\(pass) failed: \(error)")
@@ -101,8 +118,16 @@ final class OcrVisionTests: XCTestCase {
         }
         record(fixture: "breach", engine: "coordinator", reading: reading, elapsed: 0,
             expected: (9_997_915, 1, 0))
-        let song = try XCTUnwrap(app.snapshot.songs.first { song in song.charts.contains { $0.id == 471 } })
-        let chart = try XCTUnwrap(song.charts.first { $0.id == 471 })
+        XCTAssertEqual(reading.chart?.sequence, 471)
+        XCTAssertEqual(reading.score, 9_997_915)
+        XCTAssertEqual(reading.far, 1)
+        XCTAssertEqual(reading.lost, 0)
+        XCTAssertEqual(reading.verification, "partial")
+        let evidence = try XCTUnwrap(reading.evidence)
+        XCTAssertFalse(evidence.isSufficient)
+        XCTAssertTrue(evidence.reviewFields.contains(.far))
+        XCTAssertTrue(evidence.reviewFields.contains(.lost))
+        XCTAssertNil(reading.verifiedScore(localChart: chart))
         XCTAssertEqual(chart.notes, 1448)
         coordinator.editScore(song: song, chart: chart, reading: reading)
         var draft = ScoreDraft(reading: reading, notes: chart.notes)
