@@ -10,6 +10,8 @@ struct OcrScoreEditorActions {
     let saved: () -> Void
     var stage: ((LocalScore, ScoreDraft) async throws -> Void)? = nil
     var draftChanged: ((ScoreDraft) -> Void)? = nil
+    var showField: ((OcrRegionKind, ScoreDraft) -> Void)? = nil
+    var evidence: OcrReviewEvidence? = nil
 }
 
 @MainActor
@@ -57,6 +59,10 @@ struct ScoreEditorSheet: View {
                         }
                     }
                     .listRowBackground(Ink.color(Ink.surface))
+                }
+
+                if let ocrActions {
+                    OcrFieldReviewNotice(evidence: ocrActions.evidence, draft: draft)
                 }
 
                 Section("成绩") {
@@ -163,6 +169,27 @@ struct ScoreEditorSheet: View {
                 .multilineTextAlignment(largeType ? .leading : .trailing)
                 .focused($focusedField, equals: field)
                 .monospacedDigit()
+            if let region = previewRegion(field), let showField = ocrActions?.showField {
+                Button {
+                    focusedField = nil
+                    showField(region, draft)
+                } label: {
+                    Label("局部", systemImage: "viewfinder")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("查看\(title)截图局部")
+            }
+        }
+    }
+
+    private func previewRegion(_ field: Field) -> OcrRegionKind? {
+        switch field {
+        case .score: return .score
+        case .far: return .far
+        case .lost: return .lost
+        case .shinyPure: return nil
         }
     }
 

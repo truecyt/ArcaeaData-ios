@@ -96,6 +96,20 @@ struct OcrResultSheets: View {
                             .listRowBackground(Ink.color(Ink.surface))
                     }
                 }
+                OcrFieldReviewNotice(evidence: reading.evidence,
+                    draft: match.map { ScoreDraft(reading: reading, notes: $0.chart.notes) })
+                Section("对照截图局部") {
+                    ForEach([OcrRegionKind.score, .far, .lost], id: \.self) { field in
+                        Button {
+                            coordinator.showFieldPreview(field, reading: reading)
+                        } label: {
+                            Label("查看\(field.label)局部", systemImage: "viewfinder")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                }
+                .listRowBackground(Ink.color(Ink.surface))
                 Section {
                     if verified != nil {
                         Button(coordinator.activeBatchItemID == nil ? "保存成绩" : "确认本张") { coordinator.saveVerified(reading) }
@@ -262,8 +276,18 @@ struct OcrAuxiliaryPresentation: ViewModifier {
             })) {
                 OcrDiagnosticsSheet(report: coordinator.diagnostics)
             }
+            .sheet(item: Binding(get: { isActive ? coordinator.fieldPreview : nil }, set: { value in
+                if isActive { coordinator.fieldPreview = value }
+            })) { request in
+                OcrFieldPreview(request: request, isCurrent: {
+                    coordinator.fieldPreview?.id == request.id && coordinator.importSessionID == request.sessionID &&
+                        coordinator.batch?.id == request.batchID && coordinator.activeBatchItemID == request.itemID &&
+                        coordinator.imported?.fileURL == request.fileURL
+                })
+                .id(request.id)
+            }
             .alert("结算图", isPresented: Binding(get: {
-                isActive && !coordinator.showsOriginal && !coordinator.showsDiagnostics &&
+                isActive && !coordinator.showsOriginal && !coordinator.showsDiagnostics && coordinator.fieldPreview == nil &&
                     !coordinator.isImportPickerPresented && !coordinator.showsFileImporter && coordinator.notice != nil
             }, set: { value in
                 if !value && isActive { coordinator.notice = nil }
@@ -344,7 +368,7 @@ private struct OcrOriginalImageView: View {
 }
 
 @MainActor
-private struct OcrZoomableImage: UIViewRepresentable {
+struct OcrZoomableImage: UIViewRepresentable {
     let image: UIImage
 
     func makeUIView(context: Context) -> ImageScrollView {

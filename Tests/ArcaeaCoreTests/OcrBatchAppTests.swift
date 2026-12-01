@@ -20,6 +20,90 @@ final class OcrBatchAppTests: XCTestCase {
     }
 
     @MainActor
+    func testFieldPreviewPreservesLiveDraftAndNativeBoxAcrossRestartAndRejectsOldItem() async throws {
+        let app = try await makeApp()
+        let coordinator = OcrFlowCoordinator(store: app, batchRoot: batchRoot)
+        coordinator.beginImport()
+        try await coordinator.waitForBatchWrites()
+        try await coordinator.appendBatchData(imageData(.red), name: "first.png")
+        try await coordinator.appendBatchData(imageData(.blue), name: "second.png")
+        let ids = try XCTUnwrap(coordinator.batch?.items.map(\.id))
+        try await coordinator.openBatchItem(ids[0])
+        let song = try XCTUnwrap(app.snapshot.songs.first)
+        let chart = try XCTUnwrap(song.charts.first)
+        let nativeBox = OcrRegionBox(x: 0.2, y: 0.3, w: 0.4, h: 0.1)
+        let evidence = OcrReviewEvidence(engine: "Apple Vision + WASM", regions: [.far: nativeBox],
+            candidates: [], reviewFields: [.score, .far, .lost], reasons: ["视觉候选分歧"], isSufficient: false)
+        let reading = OcrReading(score: 9_000_000, far: 7, lost: 2, verification: "unverified", evidence: evidence)
+        coordinator.editScore(song: song, chart: chart, reading: reading)
+        let identity = coordinator.scoreEditorIdentity(chartID: chart.id)
+        let actions = coordinator.scoreEditorActions(chartId: chart.id, reading: reading, reviewTitle: nil)
+        var draft = ScoreDraft(reading: reading, notes: chart.notes)
+        draft.score = "9876543"
+        draft.far = "16"
+        draft.lost = "6"
+        draft.clearStatus = .failed
+        actions.showField?(.far, draft)
+        let preview = try XCTUnwrap(coordinator.fieldPreview)
+        XCTAssertEqual(preview.box, nativeBox)
+        XCTAssertTrue(preview.usesNativeRegion)
+        XCTAssertEqual(preview.itemID, ids[0])
+        XCTAssertEqual(coordinator.scoreEditorIdentity(chartID: chart.id), identity)
+        XCTAssertEqual(coordinator.resultState, ScoreDraft(reading: reading, notes: chart.notes)
+            .returnState(chartId: chart.id, reading: reading, reviewTitle: nil))
+        coordinator.fieldPreview = nil
+        try await coordinator.waitForBatchWrites()
+        try await coordinator.openBatchItem(ids[1])
+        actions.showField?(.far, draft)
+        XCTAssertNil(coordinator.fieldPreview)
+        XCTAssertEqual(coordinator.activeBatchItemID, ids[1])
+        try await coordinator.pauseBatch(dismiss: false)
+        let reopened = OcrFlowCoordinator(store: app, batchRoot: batchRoot)
+        reopened.beginImport()
+        try await reopened.waitForBatchWrites()
+        try await reopened.openBatchItem(ids[0])
+        XCTAssertEqual(reopened.resultState, draft.returnState(chartId: chart.id, reading: reading, reviewTitle: nil))
+        reopened.showFieldPreview(.far, reading: reading)
+        XCTAssertEqual(reopened.fieldPreview?.box, nativeBox)
+        XCTAssertTrue(app.scores.isEmpty)
+        try await coordinator.pauseBatch(dismiss: true)
+        try await reopened.pauseBatch(dismiss: true)
+    }
+
+    @MainActor
+    func testFieldPreviewLoadsFrozenRegionAndDropsCancellation() async throws {
+        let file = root.appendingPathComponent("preview.png")
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 20, y: 0, width: 20, height: 20))
+        }
+        try XCTUnwrap(image.pngData()).write(to: file)
+        let request = OcrFieldPreviewRequest(sessionID: UUID(), batchID: nil, itemID: nil, fileURL: file,
+            field: .score, box: OcrRegionBox(x: 0.5, y: 0, w: 0.5, h: 1), usesNativeRegion: true)
+        let crop = try await OcrFieldPreview.load(request)
+        XCTAssertEqual(crop.width, 20)
+        XCTAssertEqual(crop.height, 20)
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let bytes = try XCTUnwrap(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertGreaterThan(bytes[2], 240)
+        XCTAssertLessThan(bytes[0], 10)
+        let pending = Task { try await OcrFieldPreview.load(request) }
+        pending.cancel()
+        do {
+            _ = try await pending.value
+            XCTFail("A closed preview must not return a late crop")
+        } catch is CancellationError {
+        }
+    }
+
+    @MainActor
     func testNormalCoordinatorStagesIndependentDraftsAndReopensPaused() async throws {
         let app = try await makeApp()
         let coordinator = OcrFlowCoordinator(store: app, batchRoot: batchRoot)

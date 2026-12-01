@@ -41,7 +41,9 @@ final class OcrFlowCoordinator: ObservableObject {
     @Published var showsFileImporter = false {
         didSet { if showsFileImporter { captureSelection() } }
     }
-    @Published private(set) var imported: OcrImportedImage?
+    @Published private(set) var imported: OcrImportedImage? {
+        didSet { fieldPreview = nil }
+    }
     @Published private(set) var displayImage: UIImage?
     @Published var selectedRegion: OcrRegionKind = .score
     @Published var zoom: Float = 1
@@ -59,10 +61,13 @@ final class OcrFlowCoordinator: ObservableObject {
     @Published private(set) var diagnostics = ""
     @Published var showsOriginal = false
     @Published var showsDiagnostics = false
+    @Published var fieldPreview: OcrFieldPreviewRequest?
     @Published private(set) var isExporting = false
     @Published var notice: String?
     @Published private(set) var batch: OcrBatch?
-    @Published private(set) var activeBatchItemID: UUID?
+    @Published private(set) var activeBatchItemID: UUID? {
+        didSet { fieldPreview = nil }
+    }
     @Published private(set) var isBatchBusy = false
     @Published var restoreBatchItemID: UUID?
     @Published var showsBatchList = true
@@ -88,6 +93,7 @@ final class OcrFlowCoordinator: ObservableObject {
     private var isDismissing = false
     private var pendingSharedImport: (data: Data, name: String)?
     private var importTask: Task<Void, Never>?
+    private var uiImageEncodingID: UUID?
     private var recognitionTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private weak var presentationWindow: UIWindow?
@@ -144,6 +150,7 @@ final class OcrFlowCoordinator: ObservableObject {
             return
         }
         importTask?.cancel()
+        fieldPreview = nil
         importPicker = nil
         resultState = nil
         returnState = nil
@@ -259,7 +266,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importUIKitImage(_ image: UIImage, suggestedName: String) {
-        guard isPresented, !isBatchBusy, !isImporting, activeBatchItemID == nil else { return }
+        guard isPresented, let identifier = sessionID, !isBatchBusy, !isImporting, activeBatchItemID == nil else { return }
         let scaledWidth = image.size.width * image.scale
         let scaledHeight = image.size.height * image.scale
         guard scaledWidth.isFinite, scaledHeight.isFinite,
@@ -280,19 +287,36 @@ final class OcrFlowCoordinator: ObservableObject {
         }
         let size = CGSize(width: CGFloat(swapsAxes ? pixelHeight : pixelWidth),
                           height: CGFloat(swapsAxes ? pixelWidth : pixelHeight))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let upright = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            image.draw(in: CGRect(origin: .zero, size: size))
+        let generation = batchGeneration
+        let batchID = batch?.id
+        let itemID = activeBatchItemID
+        let encodingID = UUID()
+        importTask?.cancel()
+        uiImageEncodingID = encodingID
+        fieldPreview = nil
+        isImporting = true
+        importTask = Task { [weak self] in
+            do {
+                let data = try await OcrUIKitImageEncoder.encode(image, size: size)
+                try Task.checkCancellation()
+                guard let self, self.sessionID == identifier, self.uiImageEncodingID == encodingID else { return }
+                self.uiImageEncodingID = nil
+                self.isImporting = false
+                self.importTask = nil
+                guard self.batchGeneration == generation, self.batch?.id == batchID,
+                      self.activeBatchItemID == itemID else { return }
+                self.importImage(data: data, suggestedName: suggestedName)
+            } catch {
+                guard let self, self.sessionID == identifier, self.uiImageEncodingID == encodingID,
+                      !Task.isCancelled else { return }
+                self.uiImageEncodingID = nil
+                self.isImporting = false
+                self.importTask = nil
+                guard self.batchGeneration == generation, self.batch?.id == batchID,
+                      self.activeBatchItemID == itemID else { return }
+                self.notice = error.localizedDescription
+            }
         }
-        guard let data = upright.jpegData(compressionQuality: 0.95) else {
-            notice = "无法编码图片。"
-            return
-        }
-        importImage(data: data, suggestedName: suggestedName)
     }
 
     func setPresentationWindow(_ window: UIWindow?) {
@@ -315,6 +339,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func editRegions(returningTo state: OcrReturnState) {
+        fieldPreview = nil
         returnState = state
         resultState = nil
         persistBatchItem(draft: state)
@@ -339,6 +364,7 @@ final class OcrFlowCoordinator: ObservableObject {
 
     private func recognize(regions: [OcrRegionKind: OcrRegionBox]?) {
         guard !isRecognizing, let imported, let identifier = sessionID else { return }
+        fieldPreview = nil
         guard let window = presentationWindow, window.windowScene?.activationState == .foregroundActive else {
             resultState = .failure(message: "当前窗口尚未准备好，请返回框选页后重试。")
             return
@@ -432,6 +458,10 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func scoreEditorActions(chartId: Int, reading: OcrReading?, reviewTitle: String?) -> OcrScoreEditorActions {
+        let identifier = sessionID
+        let batchID = batch?.id
+        let itemID = activeBatchItemID
+        let fileURL = imported?.fileURL
         var actions = OcrScoreEditorActions(
             showOriginal: { [weak self] _ in self?.showsOriginal = true },
             exportOriginal: { [weak self] _ in self?.exportOriginal() },
@@ -461,7 +491,27 @@ final class OcrFlowCoordinator: ObservableObject {
                     draft: draft.returnState(chartId: chartId, reading: reading, reviewTitle: reviewTitle))
             }
         }
+        actions.evidence = reading?.evidence
+        actions.showField = { [weak self] field, draft in
+            guard let self, self.sessionID == identifier, self.batch?.id == batchID,
+                  self.activeBatchItemID == itemID, self.imported?.fileURL == fileURL else { return }
+            self.persistBatchItem(draft: draft.returnState(chartId: chartId, reading: reading, reviewTitle: reviewTitle))
+            self.showFieldPreview(field, reading: reading)
+        }
         return actions
+    }
+
+    func showFieldPreview(_ field: OcrRegionKind, reading: OcrReading?) {
+        guard let sessionID else { return }
+        guard let imported else {
+            notice = "原图暂不可用，请从批次清单重选原图后再查看局部。"
+            return
+        }
+        let nativeBox = reading?.evidence?.regions[field]
+        guard let box = nativeBox ?? boxes[field] else { return }
+        fieldPreview = OcrFieldPreviewRequest(sessionID: sessionID, batchID: batch?.id,
+            itemID: activeBatchItemID, fileURL: imported.fileURL, field: field,
+            box: box.clamped(), usesNativeRegion: nativeBox != nil)
     }
 
     func saveVerified(_ reading: OcrReading) {
@@ -515,12 +565,13 @@ final class OcrFlowCoordinator: ObservableObject {
             runBatchAction { try await self.pauseBatch(dismiss: true) }
             return
         }
-        guard !isBatchBusy, !isImporting else { return }
+        guard !isBatchBusy, !isImporting || uiImageEncodingID != nil else { return }
         if isPresented { isDismissing = true }
         cancelRecognition()
         importTask?.cancel()
         exportTask?.cancel()
         importTask = nil
+        uiImageEncodingID = nil
         exportTask = nil
         sessionID = nil
         selectionContext = nil
@@ -531,6 +582,7 @@ final class OcrFlowCoordinator: ObservableObject {
         returnState = nil
         showsOriginal = false
         showsDiagnostics = false
+        fieldPreview = nil
         isImporting = false
         isExporting = false
         notice = nil
