@@ -31,88 +31,804 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Assemble private OCR fixture parts 1
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_001 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_002 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("wb") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 2
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_003 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_004 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 3
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_005 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_006 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 4
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_007 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_008 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 5
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_009 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_010 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 6
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_011 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_012 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 7
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_013 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_014 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 8
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_015 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_016 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 9
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_017 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_018 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 10
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_019 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_020 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 11
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_021 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_022 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 12
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_023 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_024 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 13
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_025 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_026 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 14
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_027 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_028 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 15
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_029 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_030 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 16
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_031 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_032 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 17
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_033 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_034 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 18
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_035 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_036 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 19
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_037 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_038 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 20
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_039 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_040 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 21
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_041 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_042 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 22
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_043 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_044 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 23
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_045 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_046 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 24
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_047 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_048 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 25
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_049 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_050 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 26
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_051 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_052 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 27
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_053 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_054 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 28
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_055 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_056 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 29
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_057 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_058 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 30
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_059 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_060 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 31
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_061 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_062 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 32
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_063 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_064 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 33
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_065 }}
+          OCR_PART_2: ${{ secrets.IOS_OCR_20261130_PART_066 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1', 'OCR_PART_2'):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
+      - name: Assemble private OCR fixture parts 34
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        env:
+          OCR_PART_1: ${{ secrets.IOS_OCR_20261130_PART_067 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive path"
+          with archive.open("ab") as output:
+              for key in ('OCR_PART_1',):
+                  encoded = os.environ[key]
+                  assert 0 < len(encoded) <= 44000, "Missing or oversized private fixture part"
+                  output.write(base64.b64decode(encoded, validate=True))
+          PY
+
       - name: Materialize private OCR fixtures for manual validation
         if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import base64
           import hashlib
           import io
+          import os
           from pathlib import Path
           from zipfile import ZipFile
 
-          encoded = (
-              "${{ secrets.IOS_OCR_20261130_PART_001 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_002 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_003 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_004 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_005 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_006 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_007 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_008 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_009 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_010 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_011 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_012 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_013 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_014 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_015 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_016 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_017 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_018 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_019 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_020 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_021 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_022 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_023 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_024 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_025 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_026 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_027 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_028 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_029 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_030 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_031 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_032 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_033 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_034 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_035 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_036 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_037 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_038 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_039 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_040 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_041 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_042 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_043 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_044 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_045 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_046 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_047 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_048 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_049 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_050 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_051 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_052 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_053 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_054 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_055 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_056 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_057 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_058 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_059 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_060 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_061 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_062 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_063 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_064 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_065 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_066 }}"
-              "${{ secrets.IOS_OCR_20261130_PART_067 }}"
-          )
-          payload = base64.b64decode(encoded, validate=True)
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive_path = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive_path.parent == temporary, "Unexpected private archive path"
+          with archive_path.open("rb") as source:
+              payload = source.read(2189312 + 1)
           assert len(payload) == 2189312, "Missing or incomplete private fixtures"
           assert hashlib.sha256(payload).hexdigest() == "e6ae87a119b1d1fe05c36a5940843b478604f633a16bf224233368aa5d8a2070", "Private fixture digest mismatch"
           destination = Path("Tests/ArcaeaCoreTests/PrivateOCR")
@@ -315,6 +1031,7 @@ jobs:
         if: always()
         run: |
           python3 - <<'PY'
+          import os
           from pathlib import Path
           import shutil
           workspace = Path.cwd().resolve()
@@ -322,6 +1039,10 @@ jobs:
           assert fixtures.is_relative_to(workspace / "Tests/ArcaeaCoreTests")
           if fixtures.exists():
               shutil.rmtree(fixtures)
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
+          archive = (temporary / "arcaea-private-ocr-fixtures.zip").resolve()
+          assert archive.parent == temporary, "Unexpected private archive cleanup path"
+          archive.unlink(missing_ok=True)
           PY
 
       - name: Build unsigned Release IPA
