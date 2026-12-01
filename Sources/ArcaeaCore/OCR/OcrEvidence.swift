@@ -160,9 +160,16 @@ public enum OcrCandidateFusion {
                   field != .score || value <= 10_100_000 else { continue }
             values[value] = max(values[value] ?? 0, candidate.confidence)
         }
-        return values.map { NumericCandidate(value: $0.key, confidence: $0.value) }
-            .sorted { $0.confidence == $1.confidence ? $0.value < $1.value : $0.confidence > $1.confidence }
-            .prefix(5).map { $0 }
+        let numericCandidates: [NumericCandidate] = values.map {
+            NumericCandidate(value: $0.key, confidence: $0.value)
+        }
+        let sortedCandidates: [NumericCandidate] = numericCandidates.sorted { first, second in
+            if first.confidence == second.confidence {
+                return first.value < second.value
+            }
+            return first.confidence > second.confidence
+        }
+        return Array(sortedCandidates.prefix(5))
     }
 
     private static func chartCandidates(_ candidates: [OcrTextCandidate], songs: [Song])
