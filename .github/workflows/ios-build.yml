@@ -295,7 +295,7 @@ jobs:
           test_args=("-only-testing:ArcaeaDataTests")
           if [[ "$TEST_SCOPE" == "ocr" ]]; then
             test_args=("-parallel-testing-enabled" "NO")
-            for suite in OcrEvidenceTests OcrVisionTests OcrReadingTests OcrScriptSafetyTests OcrImageNormalizerTests OcrClipboardImportTests OcrBatchAppTests OcrFieldPreviewTests; do
+            for suite in OcrEvidenceTests OcrVisionTests OcrReadingTests OcrScriptSafetyTests OcrImageNormalizerTests OcrClipboardImportTests OcrBatchAppTests; do
               test_args+=("-only-testing:ArcaeaDataTests/$suite")
             done
           fi
