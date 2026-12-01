@@ -74,10 +74,11 @@ public struct OcrReading: Equatable, Sendable {
     public let verification: String
     public let message: String
     public let debugLog: String
+    public let evidence: OcrReviewEvidence?
 
     public init(chart: OcrChart? = nil, score: Int? = nil, pure: Int? = nil, shinyPure: Int? = nil,
                 far: Int? = nil, lost: Int? = nil, cleared: Bool? = nil, verification: String,
-                message: String = "", debugLog: String = "") {
+                message: String = "", debugLog: String = "", evidence: OcrReviewEvidence? = nil) {
         self.chart = chart
         self.score = score
         self.pure = pure
@@ -88,6 +89,7 @@ public struct OcrReading: Equatable, Sendable {
         self.verification = verification
         self.message = message
         self.debugLog = debugLog
+        self.evidence = evidence
     }
 
     public func findLocal(songs: [Song]) -> (song: Song, chart: Chart)? {
@@ -95,7 +97,8 @@ public struct OcrReading: Equatable, Sendable {
     }
 
     public func verifiedScore(localChart: Chart) -> LocalScore? {
-        guard verification == "verified" || verification == "repaired", chart?.notes == localChart.notes,
+        guard evidence?.isSufficient != false, evidence?.reviewFields.isEmpty != false,
+              verification == "verified" || verification == "repaired", chart?.notes == localChart.notes,
               let score, let far, let lost,
               let judgments = JudgmentRange.from(notes: localChart.notes, far: far, lost: lost)?.fromScore(score),
               judgments.pure == pure, judgments.shinyPure == shinyPure else { return nil }
@@ -113,6 +116,8 @@ public struct OcrReading: Equatable, Sendable {
         if let lost { json["lost"] = lost }
         if let cleared { json["clear"] = cleared ? "cleared" : "failed" }
         if !debugLog.isEmpty { json["debugLog"] = OcrDiagnostics.clampLog(debugLog) }
+        if let evidence, let encoded = try? JSONEncoder().encode(evidence),
+           let object = try? JSONSerialization.jsonObject(with: encoded) { json["evidence"] = object }
         return json
     }
 
@@ -124,10 +129,18 @@ public struct OcrReading: Equatable, Sendable {
         case "failed": cleared = false
         default: cleared = nil
         }
+        let evidence: OcrReviewEvidence?
+        if let object = json["evidence"] {
+            guard let data = try? JSONSerialization.data(withJSONObject: object),
+                  let decoded = try? JSONDecoder().decode(OcrReviewEvidence.self, from: data) else {
+                throw ReadError.missingOrInvalidField("evidence")
+            }
+            evidence = decoded
+        } else { evidence = nil }
         return try OcrReading(chart: chart, score: number(json["score"]), pure: number(json["pure"]),
                               shinyPure: number(json["shinyPure"]), far: number(json["far"]), lost: number(json["lost"]),
                               cleared: cleared, verification: requiredString("verification", in: json),
-                              message: optionalString(json["message"]), debugLog: optionalString(json["debugLog"]))
+                              message: optionalString(json["message"]), debugLog: optionalString(json["debugLog"]), evidence: evidence)
     }
 
     static func number(_ value: Any?) -> Int? {

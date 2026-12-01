@@ -365,8 +365,9 @@ final class OcrFlowCoordinator: ObservableObject {
                     try await self.persistCurrentBatchItem(status: .processing)
                 }
                 guard self.recognitionID == recognition, !Task.isCancelled else { return }
-                let output = try await self.runner.run(imported: imported, snapshot: snapshot, regions: regions,
-                                                       theme: selectedTheme, japanese: enableJapanese, window: window) { [weak self] in
+                let output = try await OcrRecognitionPipeline.run(imported: imported, snapshot: snapshot, regions: regions,
+                                                       theme: selectedTheme, japanese: enableJapanese, window: window,
+                                                       runner: self.runner) { [weak self] in
                     if self?.recognitionID == recognition { self?.progress = $0 }
                 }
                 guard self.sessionID == identifier, self.recognitionID == recognition, !Task.isCancelled,
