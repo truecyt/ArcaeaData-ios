@@ -2,6 +2,18 @@ name: iOS Build
 
 on:
   workflow_dispatch:
+    inputs:
+      test_scope:
+        description: XCTest selection
+        type: choice
+        options:
+          - all
+          - ocr
+        default: all
+      ocr_samples:
+        description: Include temporary private OCR comparison fixtures
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -18,6 +30,100 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Materialize private OCR fixtures for manual validation
+        if: github.event_name == 'workflow_dispatch' && inputs.ocr_samples
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import io
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          encoded = (
+              "${{ secrets.IOS_OCR_20261130_PART_001 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_002 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_003 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_004 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_005 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_006 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_007 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_008 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_009 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_010 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_011 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_012 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_013 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_014 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_015 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_016 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_017 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_018 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_019 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_020 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_021 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_022 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_023 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_024 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_025 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_026 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_027 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_028 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_029 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_030 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_031 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_032 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_033 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_034 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_035 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_036 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_037 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_038 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_039 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_040 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_041 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_042 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_043 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_044 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_045 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_046 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_047 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_048 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_049 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_050 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_051 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_052 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_053 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_054 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_055 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_056 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_057 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_058 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_059 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_060 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_061 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_062 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_063 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_064 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_065 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_066 }}"
+              "${{ secrets.IOS_OCR_20261130_PART_067 }}"
+          )
+          payload = base64.b64decode(encoded, validate=True)
+          assert len(payload) == 2189312, "Missing or incomplete private fixtures"
+          assert hashlib.sha256(payload).hexdigest() == "e6ae87a119b1d1fe05c36a5940843b478604f633a16bf224233368aa5d8a2070", "Private fixture digest mismatch"
+          destination = Path("Tests/ArcaeaCoreTests/PrivateOCR")
+          assert not destination.exists(), "Unexpected private fixture destination"
+          destination.mkdir()
+          with ZipFile(io.BytesIO(payload)) as archive:
+              assert set(archive.namelist()) == {"ocr-private-breach.png", "ocr-private-inkar.png"}
+              for name in archive.namelist():
+                  (destination / name).write_bytes(archive.read(name))
+          print("Two private OCR fixtures verified in the temporary test-only directory")
+          PY
 
       - name: Install XcodeGen and generate project
         run: |
@@ -89,6 +195,8 @@ jobs:
           PY
 
       - name: Run unit tests
+        env:
+          TEST_SCOPE: ${{ inputs.test_scope || 'all' }}
         run: |
           set -euo pipefail
           simulator_dir="$(mktemp -d)"
@@ -184,15 +292,37 @@ jobs:
           print("Simulator test-host application identifier and Keychain group verified")
           PY
 
+          test_args=("-only-testing:ArcaeaDataTests")
+          if [[ "$TEST_SCOPE" == "ocr" ]]; then
+            test_args=("-parallel-testing-enabled" "NO")
+            for suite in OcrEvidenceTests OcrVisionTests OcrReadingTests OcrScriptSafetyTests OcrImageNormalizerTests OcrClipboardImportTests OcrBatchAppTests OcrFieldPreviewTests; do
+              test_args+=("-only-testing:ArcaeaDataTests/$suite")
+            done
+          fi
+
           xcodebuild test-without-building \
             -project ArcaeaData.xcodeproj \
             -scheme ArcaeaData \
             -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -derivedDataPath "$simulator_dir/DerivedData" \
+            "${test_args[@]}" \
             CODE_SIGN_IDENTITY=- \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=YES \
             DEVELOPMENT_TEAM=
+
+      - name: Remove private test fixtures
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          workspace = Path.cwd().resolve()
+          fixtures = (workspace / "Tests/ArcaeaCoreTests/PrivateOCR").resolve()
+          assert fixtures.is_relative_to(workspace / "Tests/ArcaeaCoreTests")
+          if fixtures.exists():
+              shutil.rmtree(fixtures)
+          PY
 
       - name: Build unsigned Release IPA
         run: |
