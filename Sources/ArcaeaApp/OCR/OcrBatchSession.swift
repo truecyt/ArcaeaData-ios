@@ -33,8 +33,14 @@ actor OcrBatchSession {
     }
 
     func save(_ item: OcrBatchItem) throws -> OcrBatch { try batches.saveItem(item) }
-    func select(batchID: UUID, itemID: UUID, selected: Bool, record: ScoreRecord? = nil) throws -> OcrBatch {
-        try batches.select(batchID: batchID, itemID: itemID, selected: selected, record: record)
+    func save(_ item: OcrBatchItem, replacing expected: OcrBatchItem, batchID: UUID) throws -> OcrBatch {
+        guard let batch = try batches.load(), batch.id == batchID, item.id == expected.id,
+              batch.items.contains(expected) else { throw OcrBatchStore.Failure.invalidItem }
+        return try batches.saveItem(item)
+    }
+    func select(batchID: UUID, itemID: UUID, selected: Bool, record: ScoreRecord? = nil, expecting item: OcrBatchItem? = nil) throws -> OcrBatch {
+        if let item, try batches.load()?.items.contains(item) != true { throw OcrBatchStore.Failure.invalidItem }
+        return try batches.select(batchID: batchID, itemID: itemID, selected: selected, record: record)
     }
     func running(_ value: Bool) throws -> OcrBatch { try batches.setRunning(value) }
     func retry(_ id: UUID) throws -> OcrBatch { try batches.retry(itemID: id) }
@@ -55,11 +61,12 @@ actor OcrBatchSession {
         return try commit(batch.submission ?? batches.freezeConfirmation(), songs: songs)
     }
 
-    func confirm(batchID: UUID, itemIDs: Set<UUID>, songs: [Song]) throws -> OcrBatch {
+    func confirm(batchID: UUID, itemIDs: Set<UUID>, songs: [Song], expecting items: [OcrBatchItem]? = nil) throws -> OcrBatch {
         guard let batch = try batches.load(), batch.id == batchID, !itemIDs.isEmpty else { throw OcrBatchStore.Failure.invalidItem }
         let requested = batch.items.filter { itemIDs.contains($0.id) }
         guard requested.count == itemIDs.count else { throw OcrBatchStore.Failure.invalidItem }
         if requested.allSatisfy({ $0.status == .saved }) { return batch }
+        if let items, !items.allSatisfy(batch.items.contains) { throw OcrBatchStore.Failure.invalidItem }
         if let frozen = batch.submission {
             let frozenIDs = frozen.itemIDs ?? batch.items.filter { $0.status == .confirmed }.map(\.id)
             guard Set(frozenIDs) == itemIDs else { throw OcrBatchStore.Failure.invalidItem }

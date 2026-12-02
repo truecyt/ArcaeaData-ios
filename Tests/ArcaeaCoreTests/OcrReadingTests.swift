@@ -186,10 +186,12 @@ final class OcrReadingTests: XCTestCase {
 
     func testDiagnosticsCapsLogsAndDescribesLocalMapping() throws {
         XCTAssertEqual(OcrDiagnostics.clampLog("  short log  "), "  short log  ")
-        XCTAssertEqual(OcrDiagnostics.clampLog(String(repeating: "a", count: 12_001)),
-                       String(repeating: "a", count: 12_000) + "\n…(truncated)")
-        XCTAssertEqual(OcrDiagnostics.clampLog(String(repeating: "😀", count: 6_001)),
-                       String(repeating: "😀", count: 6_000) + "\n…(truncated)")
+        for character in ["a", "😀"] {
+            let clamped = OcrDiagnostics.clampLog(String(repeating: character, count: 12_001))
+            XCTAssertLessThanOrEqual(clamped.utf16.count, OcrDiagnostics.maxLogChars)
+            XCTAssertTrue(clamped.hasSuffix("\n…(truncated)"))
+            XCTAssertFalse(clamped.contains("�"))
+        }
         let report = OcrDiagnostics.buildReport(appVersion: "0.1.0", osVersion: "16.4", deviceModel: "iPhone",
                                                 mode: "region", theme: "default", japanese: false, fileName: "result.png",
                                                 fileBytes: 1234, dimensions: (width: 1521, height: 720), elapsedMs: 250,

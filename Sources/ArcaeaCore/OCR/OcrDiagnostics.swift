@@ -5,7 +5,10 @@ public enum OcrDiagnostics {
 
     public static func clampLog(_ log: String) -> String {
         guard log.utf16.count > maxLogChars else { return log }
-        return String(decoding: log.utf16.prefix(maxLogChars), as: UTF16.self) + "\n…(truncated)"
+        let suffix = "\n…(truncated)"
+        var prefix = log.utf16.prefix(maxLogChars - suffix.utf16.count)
+        if let last = prefix.last, (0xD800...0xDBFF).contains(last) { prefix = prefix.dropLast() }
+        return String(decoding: prefix, as: UTF16.self) + suffix
     }
 
     public static func buildReport(

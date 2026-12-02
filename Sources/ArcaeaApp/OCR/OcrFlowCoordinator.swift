@@ -67,11 +67,28 @@ final class OcrFlowCoordinator: ObservableObject {
     @Published var fieldPreview: OcrFieldPreviewRequest?
     @Published private(set) var isExporting = false
     @Published var notice: String?
-    @Published private(set) var batch: OcrBatch?
+    @Published private(set) var batch: OcrBatch? {
+        didSet {
+            if batch?.id != oldValue?.id { rowReviews.removeAll() }
+            else if let batch, rowReviews.count > batch.items.count {
+                let ids = Set(batch.items.map(\.id))
+                rowReviews = rowReviews.filter { ids.contains($0.key) }
+            }
+        }
+    }
     @Published private(set) var activeBatchItemID: UUID? {
         didSet { fieldPreview = nil }
     }
     @Published private(set) var isBatchBusy = false
+    @Published private(set) var batchProgress: OcrBatchProgress?
+    @Published private(set) var batchQueueNeedsRetry = false
+    typealias BatchRecognizer = @MainActor (OcrImportedImage, @escaping (String) -> Void) async throws -> OcrRunOutput
+    private let batchRecognizer: BatchRecognizer?
+    private var queueTask: Task<Void, Never>?
+    private var queueID: UUID?
+    private var pendingQueueResult: (batchID: UUID, previous: OcrBatchItem, result: OcrBatchItem)?
+    private var rowReviews: [UUID: (item: OcrBatchItem, review: OcrBatchRowReview)] = [:]
+    private var reviewCharts: [Int: Chart] = [:]
     @Published var restoreBatchItemID: UUID?
     @Published var showsBatchList = true
     private var batchSession: OcrBatchSession?
@@ -82,6 +99,7 @@ final class OcrFlowCoordinator: ObservableObject {
     private var batchWriteError: Error?
     private var editingBatchItem: OcrBatchItem?
     private var isStagingBatchItem = false
+    private var returnsToOverview = false
     private var selectionContext: (session: UUID?, batch: UUID?, generation: UUID)?
 
     var batchEditable: Bool { batch?.status == .paused || batch?.status == .running }
@@ -103,10 +121,12 @@ final class OcrFlowCoordinator: ObservableObject {
 
     var importSessionID: UUID? { sessionID }
 
-    init(store: AppStore, defaults: UserDefaults = .standard, batchRoot: URL = FilePaths.ocrBatchesRoot) {
+    init(store: AppStore, defaults: UserDefaults = .standard, batchRoot: URL = FilePaths.ocrBatchesRoot,
+         batchRecognizer: BatchRecognizer? = nil) {
         self.store = store
         self.defaults = defaults
         self.batchRoot = batchRoot
+        self.batchRecognizer = batchRecognizer
         japanese = defaults.object(forKey: "ocr.enableJapanese") as? Bool ?? true
         theme = defaults.string(forKey: "ocr.theme").flatMap(Theme.init(rawValue:)) ?? .auto
     }
@@ -117,6 +137,8 @@ final class OcrFlowCoordinator: ObservableObject {
         sessionID = UUID()
         showsBatchList = true
         sessionSnapshot = store.snapshot
+        reviewCharts = Dictionary(uniqueKeysWithValues: sessionSnapshot.songs.flatMap(\.charts).map { ($0.id, $0) })
+        rowReviews.removeAll()
         store.isInOcrFlow = true
         isPresented = true
         enqueueBatchWrite { [weak self] in
@@ -146,8 +168,8 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importImage(data: Data, suggestedName: String) {
-        guard isPresented, let identifier = sessionID else { return }
-        guard !isBatchBusy, !isImporting, activeBatchItemID == nil else { return }
+        guard isPresented, batchProgress == nil, let identifier = sessionID else { return }
+        guard !isBatchBusy, batchProgress == nil, !isImporting, activeBatchItemID == nil else { return }
         guard data.count <= OcrImageNormalizer.maxBytes else {
             notice = "图片超过 16 MB，请压缩或裁剪后重试。"
             return
@@ -195,7 +217,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importFile(_ url: URL) {
-        guard isPresented, let identifier = sessionID else { return }
+        guard isPresented, batchProgress == nil, let identifier = sessionID else { return }
         importTask?.cancel()
         isImporting = true
         importTask = Task { [weak self] in
@@ -269,7 +291,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importUIKitImage(_ image: UIImage, suggestedName: String) {
-        guard isPresented, let identifier = sessionID, !isBatchBusy, !isImporting, activeBatchItemID == nil else { return }
+        guard isPresented, let identifier = sessionID, !isBatchBusy, batchProgress == nil, !isImporting, activeBatchItemID == nil else { return }
         let scaledWidth = image.size.width * image.scale
         let scaledHeight = image.size.height * image.scale
         guard scaledWidth.isFinite, scaledHeight.isFinite,
@@ -569,7 +591,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func finish() {
-        if activeBatchItemID != nil, batchEditable, !isBatchBusy {
+        if (activeBatchItemID != nil || batchProgress != nil), batchEditable, !isBatchBusy {
             runBatchAction { try await self.pauseBatch(dismiss: true) }
             return
         }
@@ -600,6 +622,8 @@ final class OcrFlowCoordinator: ObservableObject {
         diagnostics = ""
         presentationWindow = nil
         sessionSnapshot = .empty
+        reviewCharts.removeAll()
+        rowReviews.removeAll()
         isPresented = false
         store.isInOcrFlow = false
     }
@@ -699,14 +723,14 @@ final class OcrFlowCoordinator: ObservableObject {
 
     func appendBatchData(_ data: Data, name: String) async throws {
         try await waitForBatchWrites()
-        guard activeBatchItemID == nil, !isRecognizing else { throw OcrBatchStore.Failure.invalidItem }
+        guard batchProgress == nil, activeBatchItemID == nil, !isRecognizing else { throw OcrBatchStore.Failure.invalidItem }
         batch = try await durableBatchSession().append(data: data, name: name)
         showsBatchList = true
     }
 
     func appendBatchFiles(_ urls: [URL], suggestedName: String? = nil) async throws {
         try await waitForBatchWrites()
-        guard activeBatchItemID == nil else { throw OcrBatchStore.Failure.invalidItem }
+        guard batchProgress == nil, activeBatchItemID == nil else { throw OcrBatchStore.Failure.invalidItem }
         let service = try durableBatchSession()
         let remaining = batchSelectionLimit
         defer { restoreBatchItemID = nil }
@@ -727,7 +751,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func importProviders(_ providers: [NSItemProvider], forceBatch: Bool = false) {
-        guard !isImporting, !isBatchBusy, activeBatchItemID == nil, let sessionID else { return }
+        guard !isImporting, !isBatchBusy, batchProgress == nil, activeBatchItemID == nil, let sessionID else { return }
         importPicker = nil
         isImporting = true
         let generation = batchGeneration
@@ -781,13 +805,14 @@ final class OcrFlowCoordinator: ObservableObject {
         }
     }
 
-    func openBatchItem(_ id: UUID, preservingResultPresentation: Bool = false) async throws {
+    func openBatchItem(_ id: UUID, preservingResultPresentation: Bool = false, returningToOverview: Bool = false) async throws {
         try await waitForBatchWrites()
-        guard batchEditable, let item = batch?.items.first(where: { $0.id == id }),
-              item.duplicateOf == nil else { throw OcrBatchStore.Failure.invalidItem }
-        let nextResult = item.draft ?? item.reading.map { OcrReturnState.review(reading: $0) }
+        guard batchEditable, batchProgress == nil, let item = batch?.items.first(where: { $0.id == id }),
+              item.duplicateOf == nil, item.status != .saved else { throw OcrBatchStore.Failure.invalidItem }
+        let nextResult = returningToOverview ? nil : item.draft ?? item.reading.map { OcrReturnState.review(reading: $0) }
         cancelRecognition()
         releaseBatchImage(keepingResultPresentation: preservingResultPresentation && nextResult != nil)
+        returnsToOverview = returningToOverview
         batch = try await durableBatchSession().running(true)
         activeBatchItemID = id
         editingBatchItem = item
@@ -796,7 +821,7 @@ final class OcrFlowCoordinator: ObservableObject {
         applyingBatchItem = true
         boxes = item.boxes
         applyingBatchItem = false
-        if item.status == .confirmed {
+        if item.status == .confirmed && !returningToOverview {
             batch = try await durableBatchSession().retry(id)
             editingBatchItem = batch?.items.first { $0.id == id }
         }
@@ -811,13 +836,18 @@ final class OcrFlowCoordinator: ObservableObject {
         imported = image
         displayImage = UIImage(cgImage: display)
         restoreViewport()
-        resultState = item.draft ?? item.reading.map { .review(reading: $0) }
+        resultState = nextResult
     }
 
     private func persistBatchItem(draft: OcrReturnState? = nil, reading: OcrReading? = nil,
                                   status: OcrBatchItemStatus? = nil, error: String? = nil) {
         guard !applyingBatchItem, !isStagingBatchItem, batchEditable, var item = editingBatchItem,
               item.id == activeBatchItemID else { return }
+        if returnsToOverview, item.confirmedRecord != nil,
+           boxes != item.boxes || (draft != nil && draft != item.draft) || reading != nil || status == .processing {
+            item.status = .review
+            item.confirmedRecord = nil
+        }
         item.boxes = boxes
         item.diagnostics = diagnostics
         if let draft { item.draft = draft }
@@ -840,6 +870,10 @@ final class OcrFlowCoordinator: ObservableObject {
 
     func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?, expectedReview: UUID? = nil) async throws {
         guard !isStagingBatchItem else { throw OcrBatchStore.Failure.invalidItem }
+        if returnsToOverview {
+            guard let chart = reviewCharts[chartID] else { throw OcrBatchRowReview.RowError(issue: .chart) }
+            _ = try OcrBatchRowReview.validatedRecord(ScoreDraft(record: value, notes: chart.notes), chart: chart)
+        }
         let itemID = activeBatchItemID
         let controlsBusy = !isBatchBusy
         if controlsBusy { isBatchBusy = true }
@@ -864,7 +898,10 @@ final class OcrFlowCoordinator: ObservableObject {
             pure: value.judgments?.pure, shinyPure: value.judgments?.shinyPure,
             far: value.judgments?.far, lost: value.judgments?.lost, cleared: value.cleared)
         batch = try await durableBatchSession().save(item)
-        if let next = batch?.items.first(where: { $0.status == .ready || $0.status == .review }) {
+        if returnsToOverview {
+            batch = try await durableBatchSession().running(false)
+            releaseBatchImage()
+        } else if let next = batch?.items.first(where: { $0.status == .ready || $0.status == .review }) {
             try await openBatchItem(next.id, preservingResultPresentation: true)
         } else {
             releaseBatchImage()
@@ -873,6 +910,7 @@ final class OcrFlowCoordinator: ObservableObject {
 
     private func releaseBatchImage(keepingResultPresentation: Bool = false) {
         applyingBatchItem = true
+        returnsToOverview = false
         activeBatchItemID = nil
         editingBatchItem = nil
         imported = nil
@@ -894,6 +932,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func pauseBatch(dismiss: Bool) async throws {
+        await stopBatchQueue()
         try await returnToBatchList()
         if dismiss {
             isBatchBusy = false
@@ -913,6 +952,7 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func changeBatchItem(_ id: UUID, action: String) async throws {
+        guard batchProgress == nil else { throw OcrBatchStore.Failure.invalidItem }
         cancelRecognition()
         try await waitForBatchWrites()
         let service = try durableBatchSession()
@@ -925,10 +965,13 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func cancelBatch() async throws {
+        await stopBatchQueue()
         try await waitForBatchWrites()
         cancelRecognition()
         batchGeneration = UUID()
         batch = try await durableBatchSession().cancel()
+        pendingQueueResult = nil
+        batchQueueNeedsRetry = false
         releaseBatchImage()
     }
 
@@ -937,9 +980,227 @@ final class OcrFlowCoordinator: ObservableObject {
         batch = try await durableBatchSession().resumeReview()
     }
 
+    func batchReview(_ item: OcrBatchItem) -> OcrBatchRowReview {
+        if let cached = rowReviews[item.id], cached.item == item { return cached.review }
+        let review = OcrBatchRowReview(item: item, songs: sessionSnapshot.songs, charts: reviewCharts)
+        rowReviews[item.id] = (item, review)
+        return review
+    }
+
+    func batchImageURL(batchID: UUID, itemID: UUID) async throws -> URL {
+        guard isPresented, batch?.id == batchID, batch?.status != .saved, batch?.status != .cancelled,
+              batch?.items.contains(where: { $0.id == itemID }) == true else { throw OcrBatchStore.Failure.invalidItem }
+        let url = try await durableBatchSession().image(itemID).fileURL
+        guard isPresented, batch?.id == batchID, !Task.isCancelled else { throw CancellationError() }
+        return url
+    }
+
+    private func requireReviewRow(_ item: OcrBatchItem, in batchID: UUID) throws {
+        guard isPresented, batchEditable, batch?.id == batchID, batch?.items.contains(item) == true,
+              batchProgress == nil, activeBatchItemID == nil, item.duplicateOf == nil, item.status != .saved,
+              item.status != .skipped, item.status != .processing else { throw OcrBatchStore.Failure.invalidItem }
+    }
+
+    func selectBatchRow(batchID: UUID, item: OcrBatchItem, selected: Bool, approveWeak: Bool = false) async throws {
+        try requireReviewRow(item, in: batchID)
+        let review = batchReview(item)
+        if selected {
+            guard review.record != nil, review.kind == .systemVerified || review.kind == .approved || (approveWeak && review.kind == .needsApproval) else {
+                throw OcrBatchStore.Failure.invalidItem
+            }
+        }
+        batch = try await durableBatchSession().select(batchID: batchID, itemID: item.id, selected: selected,
+            record: selected ? review.record : nil, expecting: item)
+    }
+
+    func selectVerifiedBatchRows(batchID: UUID, items: [OcrBatchItem]) async throws {
+        guard batch?.id == batchID, batchProgress == nil else { throw OcrBatchStore.Failure.invalidItem }
+        for item in items where batchReview(item).canBulkSelect {
+            try await selectBatchRow(batchID: batchID, item: item, selected: true)
+        }
+    }
+
+    func batchDraftIssue(chartID: Int?, draft: ScoreDraft) -> String? {
+        let chart = chartID.flatMap { reviewCharts[$0] }
+        let input = normalizedDraft(draft, chart: chart)
+        return OcrBatchRowReview.draftIssues(input, chart: chart).first?.description
+    }
+
+    private func normalizedDraft(_ draft: ScoreDraft, chart: Chart?) -> ScoreDraft {
+        ScoreDraft(returnState: draft.returnState(chartId: chart?.id ?? -1, reading: nil, reviewTitle: nil), notes: chart?.notes ?? 0)
+    }
+
+    func editBatchRow(batchID: UUID, item: OcrBatchItem, chartID: Int?, draft: ScoreDraft, approve: Bool = false) async throws {
+        try requireReviewRow(item, in: batchID)
+        let chart = chartID.flatMap { reviewCharts[$0] }
+        let input = normalizedDraft(draft, chart: chart)
+        let state = input.returnState(chartId: chart?.id ?? -1, reading: nil, reviewTitle: nil)
+        let service = try durableBatchSession()
+        var edited = item
+        if edited.readingJSON == nil { edited.reading = item.draft?.embeddedReading }
+        edited.draft = state
+        edited.confirmedRecord = nil
+        edited.status = .review
+        edited.error = nil
+        if edited != item { batch = try await service.save(edited, replacing: item, batchID: batchID) }
+        guard approve else { return }
+        guard let chart else { throw OcrBatchRowReview.RowError(issue: .chart) }
+        let record = try OcrBatchRowReview.validatedRecord(input, chart: chart)
+        batch = try await service.select(batchID: batchID, itemID: item.id, selected: true, record: record, expecting: edited)
+    }
+
+    func saveBatchSelection(batchID: UUID, items: [OcrBatchItem]) async throws {
+        try await waitForBatchWrites()
+        guard isPresented, let current = batch, current.id == batchID, !items.isEmpty, activeBatchItemID == nil,
+              batchProgress == nil, !isRecognizing, !isImporting, !isExporting else { throw OcrBatchStore.Failure.invalidItem }
+        let ids = Set(items.map(\.id))
+        let existing = current.items.filter { ids.contains($0.id) }
+        guard ids.count == items.count, existing.count == items.count else { throw OcrBatchStore.Failure.invalidItem }
+        if existing.allSatisfy({ $0.status == .saved }) { return }
+        guard items.allSatisfy({ current.items.contains($0) && batchReview($0).isSelected }) else { throw OcrBatchStore.Failure.invalidItem }
+        do {
+            batch = try await durableBatchSession().confirm(batchID: batchID, itemIDs: ids, songs: sessionSnapshot.songs, expecting: items)
+            try store.refreshLocalState()
+        } catch {
+            try? store.refreshLocalState()
+            throw error
+        }
+    }
+
+    func startBatchRecognition(batchID: UUID, retry: OcrBatchItem? = nil) {
+        guard isPresented, let sessionID, batch?.id == batchID, batchEditable, queueTask == nil,
+              !isBatchBusy, !isImporting, !isRecognizing, !isExporting, activeBatchItemID == nil, imported == nil else { return }
+        if let retry, batch?.items.contains(retry) != true || retry.duplicateOf != nil || retry.status == .saved { return }
+        guard batchRecognizer != nil || presentationWindow?.windowScene?.activationState == .foregroundActive else {
+            notice = "当前窗口尚未准备好，请回到批次清单重试。"
+            return
+        }
+        let token = UUID()
+        queueID = token
+        batchProgress = OcrBatchProgress(completed: 0, total: 0, itemID: nil, stage: "正在读取清单…")
+        queueTask = Task { @MainActor in
+            defer { self.queueTask = nil; self.queueID = nil; self.batchProgress = nil }
+            do {
+                try await self.waitForBatchWrites()
+                let service = try self.durableBatchSession()
+                try self.checkQueue(token)
+                self.batch = try await service.running(false)
+                try self.checkQueue(token)
+                if let pending = self.pendingQueueResult {
+                    if pending.batchID == batchID, var previous = self.batch?.items.first(where: { $0.id == pending.previous.id }) {
+                        let paused = previous
+                        previous.status = .processing
+                        if previous == pending.previous {
+                            self.batch = try await service.save(pending.result, replacing: paused, batchID: batchID)
+                        }
+                    }
+                    self.pendingQueueResult = nil
+                }
+                try self.checkQueue(token)
+                self.batchQueueNeedsRetry = false
+                let ids: [UUID]
+                if let retry {
+                    guard self.batch?.items.contains(retry) == true else { return }
+                    self.batch = try await service.retry(retry.id)
+                    ids = [retry.id]
+                } else {
+                    ids = self.batch?.items.filter { $0.status == .ready && $0.draftJSON == nil && $0.readingJSON == nil }.map(\.id) ?? []
+                }
+                try self.checkQueue(token)
+                guard !ids.isEmpty else { return }
+                self.batch = try await service.running(true)
+                for (index, id) in ids.enumerated() {
+                    try self.checkQueue(token)
+                    self.batchProgress = OcrBatchProgress(completed: index, total: ids.count, itemID: id, stage: "正在准备图片…")
+                    try await self.processQueueRow(id, service: service, batchID: batchID, token: token)
+                }
+                try self.checkQueue(token)
+                self.batch = try await service.running(false)
+            } catch {
+                guard self.queueID == token, self.sessionID == sessionID else { return }
+                self.batchQueueNeedsRetry = true
+                self.notice = "批次已暂停。\(error.localizedDescription)"
+                if let service = self.batchSession, let paused = try? await service.running(false) { self.batch = paused }
+            }
+        }
+    }
+
+    func waitForBatchRecognition() async { await queueTask?.value }
+
+    private func checkQueue(_ token: UUID) throws {
+        guard queueID == token, !Task.isCancelled else { throw CancellationError() }
+    }
+
+    private func stopBatchQueue() async {
+        guard let task = queueTask else { return }
+        queueID = nil
+        task.cancel()
+        runner.cancel()
+        batchProgress?.stage = "正在暂停…"
+        await task.value
+    }
+
+    private func processQueueRow(_ id: UUID, service: OcrBatchSession, batchID: UUID, token: UUID) async throws {
+        guard let original = batch?.items.first(where: { $0.id == id && $0.status == .ready }) else {
+            throw OcrBatchStore.Failure.invalidItem
+        }
+        var processing = original
+        processing.status = .processing
+        batch = try await service.save(processing, replacing: original, batchID: batchID)
+        try checkQueue(token)
+        let image = try await service.image(id)
+        try checkQueue(token)
+        let onProgress: (String) -> Void = { [weak self] stage in
+            guard let self, self.queueID == token, self.batchProgress?.itemID == id else { return }
+            self.batchProgress?.stage = stage
+        }
+        let window = presentationWindow
+        guard batchRecognizer != nil || window?.windowScene?.activationState == .foregroundActive else {
+            throw OcrRunFailure(message: "窗口已离开前台，回到清单后可继续。", debugLog: "", consoleLines: [], elapsedMs: 0)
+        }
+        var result = processing
+        do {
+            guard FileManager.default.fileExists(atPath: image.fileURL.path) else { throw URLError(.fileDoesNotExist) }
+            let output: OcrRunOutput
+            if let batchRecognizer {
+                output = try await batchRecognizer(image, onProgress)
+            } else if let window {
+                output = try await OcrRecognitionPipeline.run(imported: image, snapshot: sessionSnapshot, regions: nil,
+                    theme: theme.rawValue, japanese: japanese, window: window, runner: runner, progress: onProgress)
+            } else { throw CancellationError() }
+            try checkQueue(token)
+            let reading = output.reading
+            result.diagnostics = buildDiagnostics(imported: image, mode: "auto", theme: theme.rawValue, japanese: japanese,
+                elapsedMs: output.elapsedMs, outcome: reading.verification, log: reading.debugLog, console: output.consoleLines, reading: reading)
+            result.reading = OcrReading(chart: reading.chart, score: reading.score, pure: reading.pure, shinyPure: reading.shinyPure,
+                far: reading.far, lost: reading.lost, cleared: reading.cleared, verification: reading.verification,
+                message: reading.message, evidence: reading.evidence)
+            result.draft = nil
+            result.status = .review
+            result.error = nil
+        } catch {
+            try checkQueue(token)
+            if error is CancellationError { throw error }
+            let failure = error as? OcrRunFailure
+            result.error = String(decoding: error.localizedDescription.utf8.prefix(4_093), as: UTF8.self)
+            result.diagnostics = buildDiagnostics(imported: image, mode: "auto", theme: theme.rawValue, japanese: japanese,
+                elapsedMs: failure?.elapsedMs ?? 0, outcome: "error", log: failure?.debugLog ?? error.localizedDescription,
+                console: failure?.consoleLines ?? [], reading: nil)
+            result.status = .failed
+        }
+        try checkQueue(token)
+        do { batch = try await service.save(result, replacing: processing, batchID: batchID) }
+        catch {
+            pendingQueueResult = (batchID, processing, result)
+            throw error
+        }
+        try checkQueue(token)
+        batchProgress?.completed += 1
+    }
+
     func confirmBatch() async throws {
         try await waitForBatchWrites()
-        guard activeBatchItemID == nil, !isRecognizing, !isImporting, !isExporting else { throw OcrBatchStore.Failure.invalidItem }
+        guard activeBatchItemID == nil, batchProgress == nil, !isRecognizing, !isImporting, !isExporting else { throw OcrBatchStore.Failure.invalidItem }
         do {
             batch = try await durableBatchSession().confirm(songs: sessionSnapshot.songs)
             try store.refreshLocalState()

@@ -1,0 +1,193 @@
+import ArcaeaCore
+@testable import ArcaeaData
+import UIKit
+import XCTest
+
+final class OcrBatchReviewFlowTests: XCTestCase {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    override func tearDownWithError() throws {
+        if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
+    }
+
+    @MainActor
+    private func appStore() async throws -> AppStore {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BatchOfflineProtocol.self]
+        let app = AppStore(catalogRepository: CatalogRepository(baselineDatabaseURL: root.appendingPathComponent("catalog.db"), syncRoot: root),
+            scoresDatabaseURL: root.appendingPathComponent("scores.db"),
+            coverCache: CoverImageCache(cacheDirectory: root.appendingPathComponent("covers"), session: URLSession(configuration: configuration)),
+            catalogSync: CatalogSync(syncRoot: root, sessionConfiguration: configuration))
+        await app.load()
+        await app.catalogCheckTask?.value
+        return app
+    }
+
+    private func output(_ filename: String) throws -> OcrRunOutput {
+        let strong = !filename.contains("weak")
+        let raw = try OcrReading.read(json: ["chart": ["title": "Iconoclast", "difficulty": "Future", "pack": "Vicious Labyrinth", "notes": 795, "sequence": 59],
+            "score": 9_981_902, "pure": 792, "shinyPure": 770, "far": 3, "lost": 0, "clear": "cleared", "verification": "verified"])
+        let reading = OcrReading(chart: raw.chart, score: raw.score, pure: raw.pure, shinyPure: raw.shinyPure,
+            far: filename.contains("missing") ? nil : 3, lost: 0, cleared: true, verification: "verified",
+            debugLog: String(repeating: "数据", count: 7_000), evidence: OcrReviewEvidence(engine: "sample", regions: [:],
+                candidates: [], reviewFields: strong ? [] : [.far], reasons: [], isSufficient: strong, blockingIssues: []))
+        return OcrRunOutput(reading: reading, consoleLines: [], elapsedMs: 3)
+    }
+
+    @MainActor
+    private func append(_ names: [String], to flow: OcrFlowCoordinator) async throws -> UUID {
+        flow.beginImport()
+        try await flow.waitForBatchWrites()
+        for (index, name) in names.enumerated() {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16), format: format).image { context in
+                UIColor(white: CGFloat(index) / CGFloat(names.count), alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+            }
+            try await flow.appendBatchData(XCTUnwrap(image.pngData()), name: name + ".png")
+        }
+        return try XCTUnwrap(flow.batch?.id)
+    }
+
+    @MainActor
+    func testMixedBatchRunsSeriallyAndOnlyExplicitSelectionWritesScores() async throws {
+        let app = try await appStore()
+        var calls: [String] = []
+        var active = 0
+        let flow = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batch")) { image, _ in
+            active += 1
+            defer { active -= 1 }
+            XCTAssertEqual(active, 1)
+            calls.append(image.fileName)
+            await Task.yield()
+            if image.fileName.contains("error") { throw URLError(.cannotDecodeContentData) }
+            return try self.output(image.fileName)
+        }
+        let batchID = try await append(["strong", "weak", "missing", "error", "last"], to: flow)
+        flow.startBatchRecognition(batchID: batchID)
+        await flow.waitForBatchRecognition()
+        let rows = try XCTUnwrap(flow.batch?.items)
+        XCTAssertEqual(calls, rows.map(\.fileName))
+        XCTAssertEqual(rows.map { flow.batchReview($0).kind }, [.systemVerified, .needsApproval, .needsCorrection, .failed, .systemVerified])
+        XCTAssertNil(flow.resultState)
+        XCTAssertNil(flow.displayImage)
+        try await flow.selectVerifiedBatchRows(batchID: batchID, items: rows)
+        var current = try XCTUnwrap(flow.batch?.items)
+        XCTAssertEqual(current.filter { $0.status == .confirmed }.map(\.id), [rows[0].id, rows[4].id])
+        try await flow.selectBatchRow(batchID: batchID, item: current[4], selected: false)
+        try await flow.selectBatchRow(batchID: batchID, item: current[1], selected: true, approveWeak: true)
+        var draft = flow.batchReview(rows[2]).draft
+        draft.far = "3"
+        try await flow.editBatchRow(batchID: batchID, item: rows[2], chartID: 59, draft: draft, approve: true)
+        current = try XCTUnwrap(flow.batch?.items)
+        XCTAssertEqual(flow.batchReview(current[2]).kind, .approved)
+        draft.far = ""
+        try await flow.editBatchRow(batchID: batchID, item: current[2], chartID: 59, draft: draft)
+        do {
+            try await flow.selectBatchRow(batchID: batchID, item: current[2], selected: true)
+            XCTFail("A stale row cannot revive a corrected selection")
+        } catch {}
+        current = try XCTUnwrap(flow.batch?.items)
+        XCTAssertFalse(flow.batchReview(current[2]).isSelected)
+        XCTAssertEqual(flow.batchReview(current[2]).draft.far, "")
+        XCTAssertTrue(try ScoreStore(databaseURL: app.scoresDatabaseURL).allScores().isEmpty)
+        let selected = current.filter { $0.status == .confirmed }
+        try await flow.saveBatchSelection(batchID: batchID, items: selected)
+        try await flow.saveBatchSelection(batchID: batchID, items: selected)
+        XCTAssertEqual(app.scores[59]?.judgments, Judgments(pure: 792, shinyPure: 770, far: 3, lost: 0))
+        XCTAssertEqual(app.history.count, 1)
+        XCTAssertEqual(flow.batch?.items.map(\.status), [.saved, .saved, .review, .failed, .review])
+        XCTAssertEqual(calls.count, 5)
+        flow.finish()
+        let legacyStore = try OcrBatchStore(root: root.appendingPathComponent("batch"))
+        var legacy = try XCTUnwrap(legacyStore.load()?.items[3])
+        legacy.status = .confirmed
+        legacy.confirmedRecord = ScoreRecord(chartID: 59, score: 9_990_000, updatedAt: 1)
+        try legacyStore.saveItem(legacy)
+        let reopened = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batch"))
+        reopened.beginImport()
+        try await reopened.waitForBatchWrites()
+        XCTAssertEqual(reopened.batchReview(legacy).kind, .needsCorrection)
+        do {
+            try await reopened.saveBatchSelection(batchID: batchID, items: [legacy])
+            XCTFail("A legacy confirmed row with missing judgments and clear cannot be committed from the list")
+        } catch {}
+        XCTAssertEqual(app.history.count, 1)
+        reopened.finish()
+    }
+
+    @MainActor
+    func testPauseDropsLateResultAndReopenRetriesOnlyRequestedRow() async throws {
+        let app = try await appStore()
+        let directory = root.appendingPathComponent("batch")
+        let entered = expectation(description: "second row enters recognizer")
+        var release: CheckedContinuation<Void, Never>?
+        let flow = OcrFlowCoordinator(store: app, batchRoot: directory) { image, progress in
+            if image.fileName.contains("interrupt") {
+                await withCheckedContinuation { continuation in
+                    release = continuation
+                    entered.fulfill()
+                }
+                progress("late progress")
+            }
+            return try self.output(image.fileName)
+        }
+        let batchID = try await append(["first", "interrupt", "last"], to: flow)
+        flow.startBatchRecognition(batchID: batchID)
+        await fulfillment(of: [entered], timeout: 8)
+        Task { @MainActor in release?.resume() }
+        try await flow.pauseBatch(dismiss: false)
+        XCTAssertEqual(flow.batch?.items.map(\.status), [.review, .ready, .ready])
+        XCTAssertNil(flow.batch?.items[1].reading)
+        flow.finish()
+        var attempts: [String] = []
+        let reopened = OcrFlowCoordinator(store: app, batchRoot: directory) { image, _ in
+            attempts.append(image.fileName)
+            return try self.output(image.fileName)
+        }
+        reopened.beginImport()
+        try await reopened.waitForBatchWrites()
+        let last = try XCTUnwrap(reopened.batch?.items.last)
+        reopened.startBatchRecognition(batchID: batchID, retry: last)
+        await reopened.waitForBatchRecognition()
+        XCTAssertEqual(attempts, [last.fileName])
+        reopened.startBatchRecognition(batchID: batchID)
+        await reopened.waitForBatchRecognition()
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(reopened.batch?.items.map(\.status), [.review, .review, .review])
+        XCTAssertTrue(app.scores.isEmpty)
+        reopened.finish()
+    }
+
+    @MainActor
+    func testManifestWriteFailureRetriesFinishedResultBeforeRecognizingRemainingRow() async throws {
+        let app = try await appStore()
+        let directory = root.appendingPathComponent("batch")
+        let manifest = directory.appendingPathComponent("active.json")
+        var attempts: [String] = []
+        let flow = OcrFlowCoordinator(store: app, batchRoot: directory) { image, _ in
+            attempts.append(image.fileName)
+            if attempts.count == 1 {
+                try FileManager.default.removeItem(at: manifest)
+                try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+            }
+            return try self.output(image.fileName)
+        }
+        let batchID = try await append(["first", "last"], to: flow)
+        flow.startBatchRecognition(batchID: batchID)
+        await flow.waitForBatchRecognition()
+        XCTAssertTrue(flow.batchQueueNeedsRetry)
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertNil(flow.batch?.items[1].reading)
+        try FileManager.default.removeItem(at: manifest)
+        flow.startBatchRecognition(batchID: batchID)
+        await flow.waitForBatchRecognition()
+        let persisted = try XCTUnwrap(OcrBatchStore(root: directory).load())
+        XCTAssertEqual(attempts, persisted.items.map(\.fileName))
+        XCTAssertEqual(persisted.items.map(\.status), [.review, .review])
+        XCTAssertTrue(app.scores.isEmpty)
+        flow.finish()
+    }
+}
