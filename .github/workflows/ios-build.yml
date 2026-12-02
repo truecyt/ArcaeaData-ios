@@ -1031,6 +1031,7 @@ jobs:
             test_args=(
               -parallel-testing-enabled NO
               -only-testing:ArcaeaDataTests/OcrBatchReviewFlowTests
+              -only-testing:ArcaeaDataTests/OcrReadingTests/testDiagnosticsCapsLogsAndDescribesLocalMapping
               -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testSelectedRowsCommitInImportOrderAndDeselectKeepsDraftForSecondSave
               -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testPartialReceiptSurvivesUndoAndLastPendingRemovalClosesBatch
               -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testSQLCommitBeforeManifestCompletionReconcilesWithoutCatalogAndSurvivesUndo
