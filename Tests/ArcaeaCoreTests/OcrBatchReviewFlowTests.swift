@@ -77,6 +77,18 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         var current = try XCTUnwrap(flow.batch?.items)
         XCTAssertEqual(current.filter { $0.status == .confirmed }.map(\.id), [rows[0].id, rows[4].id])
         try await flow.selectBatchRow(batchID: batchID, item: current[4], selected: false)
+        let unselected = try XCTUnwrap(flow.batch?.items[4])
+        try await flow.selectBatchRow(batchID: batchID, item: unselected, selected: true)
+        try await flow.openBatchItem(unselected.id, returningToOverview: true)
+        let adjusted = OcrRegionBox(x: 0.2, y: 0.2, w: 0.25, h: 0.08)
+        flow.boxes[.score] = adjusted
+        try await flow.returnToBatchList()
+        let adjustedRow = try XCTUnwrap(flow.batch?.items[4])
+        XCTAssertEqual(adjustedRow.boxes[.score], adjusted)
+        XCTAssertEqual(adjustedRow.reading?.score, 9_981_902)
+        XCTAssertEqual(flow.batchReview(adjustedRow).kind, .needsCorrection)
+        try await flow.selectVerifiedBatchRows(batchID: batchID, items: [adjustedRow])
+        XCTAssertFalse(flow.batchReview(try XCTUnwrap(flow.batch?.items[4])).isSelected)
         try await flow.selectBatchRow(batchID: batchID, item: current[1], selected: true, approveWeak: true)
         var draft = flow.batchReview(rows[2]).draft
         draft.far = "3"
@@ -109,6 +121,11 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         let reopened = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batch"))
         reopened.beginImport()
         try await reopened.waitForBatchWrites()
+        let restoredAdjustment = try XCTUnwrap(reopened.batch?.items[4])
+        let review = reopened.batchReview(restoredAdjustment)
+        XCTAssertEqual(review.kind, .needsCorrection)
+        try await reopened.editBatchRow(batchID: batchID, item: restoredAdjustment, chartID: review.chartID, draft: review.draft, approve: true)
+        XCTAssertTrue(reopened.batchReview(try XCTUnwrap(reopened.batch?.items[4])).isSelected)
         XCTAssertEqual(reopened.batchReview(legacy).kind, .needsCorrection)
         do {
             try await reopened.saveBatchSelection(batchID: batchID, items: [legacy])
@@ -187,6 +204,43 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         let persisted = try XCTUnwrap(OcrBatchStore(root: directory).load())
         XCTAssertEqual(attempts, persisted.items.map(\.fileName))
         XCTAssertEqual(persisted.items.map(\.status), [.review, .review])
+        XCTAssertTrue(app.scores.isEmpty)
+        flow.finish()
+    }
+
+    @MainActor
+    func testExplicitSkipAndSingleRetrySupersedeUnwrittenRecognitionResults() async throws {
+        let app = try await appStore()
+        let directory = root.appendingPathComponent("batch")
+        let manifest = directory.appendingPathComponent("active.json")
+        var attempts: [String] = []
+        let flow = OcrFlowCoordinator(store: app, batchRoot: directory) { image, _ in
+            attempts.append(image.fileName)
+            if attempts.count <= 2 {
+                try FileManager.default.removeItem(at: manifest)
+                try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+            }
+            return try self.output(image.fileName)
+        }
+        let batchID = try await append(["skip", "retry", "next"], to: flow)
+        let rows = try XCTUnwrap(flow.batch?.items)
+        flow.startBatchRecognition(batchID: batchID)
+        await flow.waitForBatchRecognition()
+        try FileManager.default.removeItem(at: manifest)
+        try await flow.changeBatchItem(rows[0].id, action: "skip")
+        flow.startBatchRecognition(batchID: batchID)
+        await flow.waitForBatchRecognition()
+        XCTAssertEqual(flow.batch?.items[0].status, .skipped)
+        XCTAssertNil(flow.batch?.items[0].reading)
+        let retry = try XCTUnwrap(flow.batch?.items[1])
+        try FileManager.default.removeItem(at: manifest)
+        flow.startBatchRecognition(batchID: batchID, retry: retry)
+        await flow.waitForBatchRecognition()
+        XCTAssertEqual(attempts, [rows[0].fileName, rows[1].fileName, rows[1].fileName])
+        XCTAssertEqual(flow.batch?.items.map(\.status), [.skipped, .review, .ready])
+        flow.startBatchRecognition(batchID: batchID)
+        await flow.waitForBatchRecognition()
+        XCTAssertEqual(flow.batch?.items.map(\.status), [.skipped, .review, .review])
         XCTAssertTrue(app.scores.isEmpty)
         flow.finish()
     }

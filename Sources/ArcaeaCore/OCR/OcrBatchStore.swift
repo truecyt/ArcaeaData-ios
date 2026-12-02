@@ -66,7 +66,7 @@ public final class OcrBatchStore {
                     batch.items[index].confirmedRecord = nil
                     batch.items[index].error = "本机图片缺失或已损坏，请重新选择原图或跳过。"
                 } else if item.status == .processing {
-                    batch.items[index].status = item.draft != nil || item.reading != nil ? .review : .ready
+                    batch.items[index] = item.pausedAfterProcessing
                 }
             }
             if batch.status == .running { batch.status = .paused }
@@ -192,7 +192,8 @@ public final class OcrBatchStore {
         guard batch.id == batchID, let index = batch.items.firstIndex(where: { $0.id == itemID }),
               batch.items[index].status == .confirmed || batch.items[index].status == .review else { throw Failure.invalidItem }
         if selected {
-            guard let accepted = record ?? batch.items[index].confirmedRecord, accepted.isValid else { throw Failure.invalidItem }
+            guard batch.items[index].regionsRequireReview != true,
+                  let accepted = record ?? batch.items[index].confirmedRecord, accepted.isValid else { throw Failure.invalidItem }
             batch.items[index].confirmedRecord = accepted
         }
         batch.items[index].status = selected ? .confirmed : .review
@@ -207,7 +208,7 @@ public final class OcrBatchStore {
         batch.status = running ? .running : .paused
         if !running {
             for index in batch.items.indices where batch.items[index].status == .processing {
-                batch.items[index].status = batch.items[index].draft != nil || batch.items[index].reading != nil ? .review : .ready
+                batch.items[index] = batch.items[index].pausedAfterProcessing
             }
         }
         batch.updatedAt = now

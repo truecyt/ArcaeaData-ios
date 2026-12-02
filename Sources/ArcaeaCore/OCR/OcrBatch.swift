@@ -40,6 +40,14 @@ public struct OcrBatchItem: Codable, Equatable, Sendable, Identifiable {
     public var diagnostics: String
     public var error: String?
     public var confirmedRecord: ScoreRecord?
+    public var regionsRequireReview: Bool?
+
+    public var pausedAfterProcessing: Self {
+        guard status == .processing else { return self }
+        var paused = self
+        paused.status = draftJSON != nil || readingJSON != nil ? .review : .ready
+        return paused
+    }
 
     public var reading: OcrReading? {
         get {

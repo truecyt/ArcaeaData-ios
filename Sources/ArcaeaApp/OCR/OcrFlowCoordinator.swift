@@ -843,6 +843,12 @@ final class OcrFlowCoordinator: ObservableObject {
                                   status: OcrBatchItemStatus? = nil, error: String? = nil) {
         guard !applyingBatchItem, !isStagingBatchItem, batchEditable, var item = editingBatchItem,
               item.id == activeBatchItemID else { return }
+        if reading != nil { item.regionsRequireReview = nil }
+        else if boxes != item.boxes, item.readingJSON != nil || item.draft?.embeddedReading != nil || item.confirmedRecord != nil {
+            item.regionsRequireReview = true
+            item.status = .review
+            item.confirmedRecord = nil
+        }
         if returnsToOverview, item.confirmedRecord != nil,
            boxes != item.boxes || (draft != nil && draft != item.draft) || reading != nil || status == .processing {
             item.status = .review
@@ -853,7 +859,7 @@ final class OcrFlowCoordinator: ObservableObject {
         if let draft { item.draft = draft }
         if let reading { item.reading = reading }
         if let status { item.status = status }
-        item.error = error
+        item.error = error ?? (item.regionsRequireReview == true ? "框位已调整，请重新识别或对照原图校对后再勾选。" : nil)
         editingBatchItem = item
         let acceptedItem = item
         let generation = batchGeneration
@@ -870,7 +876,10 @@ final class OcrFlowCoordinator: ObservableObject {
 
     func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?, expectedReview: UUID? = nil) async throws {
         guard !isStagingBatchItem else { throw OcrBatchStore.Failure.invalidItem }
-        if returnsToOverview {
+        if editingBatchItem?.regionsRequireReview == true {
+            guard case .editScore? = draft else { throw OcrBatchStore.Failure.invalidItem }
+        }
+        if returnsToOverview || editingBatchItem?.regionsRequireReview == true {
             guard let chart = reviewCharts[chartID] else { throw OcrBatchRowReview.RowError(issue: .chart) }
             _ = try OcrBatchRowReview.validatedRecord(ScoreDraft(record: value, notes: chart.notes), chart: chart)
         }
@@ -893,6 +902,7 @@ final class OcrFlowCoordinator: ObservableObject {
         if let draft { item.draft = draft }
         item.status = .confirmed
         item.error = nil
+        item.regionsRequireReview = nil
         item.confirmedRecord = ScoreRecord(chartID: chartID, score: value.value,
             updatedAt: item.confirmedRecord?.updatedAt ?? value.updatedAt,
             pure: value.judgments?.pure, shinyPure: value.judgments?.shinyPure,
@@ -961,6 +971,7 @@ final class OcrFlowCoordinator: ObservableObject {
         case "remove": batch = try await service.remove(id)
         default: batch = try await service.skip(id)
         }
+        if pendingQueueResult?.previous.id == id { pendingQueueResult = nil }
         if activeBatchItemID == id { releaseBatchImage() }
     }
 
@@ -1036,16 +1047,20 @@ final class OcrFlowCoordinator: ObservableObject {
         let input = normalizedDraft(draft, chart: chart)
         let state = input.returnState(chartId: chart?.id ?? -1, reading: nil, reviewTitle: nil)
         let service = try durableBatchSession()
+        let approval: Result<ScoreRecord, Error>? = approve ? Result {
+            guard let chart else { throw OcrBatchRowReview.RowError(issue: .chart) }
+            return try OcrBatchRowReview.validatedRecord(input, chart: chart)
+        } : nil
         var edited = item
         if edited.readingJSON == nil { edited.reading = item.draft?.embeddedReading }
         edited.draft = state
         edited.confirmedRecord = nil
         edited.status = .review
         edited.error = nil
+        if case .success? = approval { edited.regionsRequireReview = nil }
         if edited != item { batch = try await service.save(edited, replacing: item, batchID: batchID) }
-        guard approve else { return }
-        guard let chart else { throw OcrBatchRowReview.RowError(issue: .chart) }
-        let record = try OcrBatchRowReview.validatedRecord(input, chart: chart)
+        guard let approval else { return }
+        let record = try approval.get()
         batch = try await service.select(batchID: batchID, itemID: item.id, selected: true, record: record, expecting: edited)
     }
 
@@ -1087,12 +1102,9 @@ final class OcrFlowCoordinator: ObservableObject {
                 self.batch = try await service.running(false)
                 try self.checkQueue(token)
                 if let pending = self.pendingQueueResult {
-                    if pending.batchID == batchID, var previous = self.batch?.items.first(where: { $0.id == pending.previous.id }) {
-                        let paused = previous
-                        previous.status = .processing
-                        if previous == pending.previous {
-                            self.batch = try await service.save(pending.result, replacing: paused, batchID: batchID)
-                        }
+                    let expected = pending.previous.pausedAfterProcessing
+                    if pending.batchID == batchID, pending.previous.id != retry?.id, self.batch?.items.contains(expected) == true {
+                        self.batch = try await service.save(pending.result, replacing: expected, batchID: batchID)
                     }
                     self.pendingQueueResult = nil
                 }
@@ -1100,7 +1112,7 @@ final class OcrFlowCoordinator: ObservableObject {
                 self.batchQueueNeedsRetry = false
                 let ids: [UUID]
                 if let retry {
-                    guard self.batch?.items.contains(retry) == true else { return }
+                    guard self.batch?.items.contains(retry.pausedAfterProcessing) == true else { return }
                     self.batch = try await service.retry(retry.id)
                     ids = [retry.id]
                 } else {
@@ -1178,6 +1190,7 @@ final class OcrFlowCoordinator: ObservableObject {
             result.draft = nil
             result.status = .review
             result.error = nil
+            result.regionsRequireReview = nil
         } catch {
             try checkQueue(token)
             if error is CancellationError { throw error }

@@ -42,7 +42,7 @@ struct OcrBatchRowReview {
         let validated = chart.flatMap { try? Self.validatedRecord(input, chart: $0, updatedAt: approved?.updatedAt) }
         let matchesSummary = summary?.match?.chart.id == chart?.id && summary?.score?.value == approved?.score &&
             summary?.score?.judgments == approved?.localScore.judgments && summary?.score?.cleared == approved?.cleared
-        let validApproval = approved != nil && approved == validated && (editedID != nil || matchesSummary)
+        let validApproval = approved != nil && approved == validated && item.regionsRequireReview != true && (editedID != nil || matchesSummary)
         record = validated
         isSelected = item.status == .confirmed && validApproval
         var reasons = summary?.issues ?? []
@@ -63,7 +63,8 @@ struct OcrBatchRowReview {
                         if reasons.isEmpty { reasons = [.formula] }
                     }
                 }
-            } else if item.status == .ready && state == nil && reading == nil { kind = .waiting }
+            } else if item.regionsRequireReview == true { kind = .needsCorrection }
+            else if item.status == .ready && state == nil && reading == nil { kind = .waiting }
             else if item.status == .ready || state == .options || reading == nil { kind = .needsCorrection; reasons = [.legacy] }
             else if summary?.score != nil, validated != nil { kind = summary?.systemVerified == true ? .systemVerified : .needsApproval }
             else { kind = .needsCorrection }
