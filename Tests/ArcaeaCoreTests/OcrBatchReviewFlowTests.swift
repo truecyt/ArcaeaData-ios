@@ -36,7 +36,7 @@ final class OcrBatchReviewFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func append(_ names: [String], to flow: OcrFlowCoordinator) async throws -> UUID {
+    private func append(_ names: [String], to flow: OcrFlowCoordinator, savingLastOriginalAt original: URL? = nil) async throws -> UUID {
         flow.beginImport()
         try await flow.waitForBatchWrites()
         for (index, name) in names.enumerated() {
@@ -46,7 +46,9 @@ final class OcrBatchReviewFlowTests: XCTestCase {
                 UIColor(white: CGFloat(index) / CGFloat(names.count), alpha: 1).setFill()
                 context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
             }
-            try await flow.appendBatchData(XCTUnwrap(image.pngData()), name: name + ".png")
+            let bytes = try XCTUnwrap(image.pngData())
+            if let original, index == names.count - 1 { try bytes.write(to: original) }
+            try await flow.appendBatchData(bytes, name: name + ".png")
         }
         return try XCTUnwrap(flow.batch?.id)
     }
@@ -65,7 +67,8 @@ final class OcrBatchReviewFlowTests: XCTestCase {
             if image.fileName.contains("error") { throw URLError(.cannotDecodeContentData) }
             return try self.output(image.fileName)
         }
-        let batchID = try await append(["strong", "weak", "missing", "error", "last"], to: flow)
+        let original = root.appendingPathComponent("reselected.png")
+        let batchID = try await append(["strong", "weak", "missing", "error", "last"], to: flow, savingLastOriginalAt: original)
         flow.startBatchRecognition(batchID: batchID)
         await flow.waitForBatchRecognition()
         let rows = try XCTUnwrap(flow.batch?.items)
@@ -87,7 +90,15 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         XCTAssertEqual(adjustedRow.boxes[.score], adjusted)
         XCTAssertEqual(adjustedRow.reading?.score, 9_981_902)
         XCTAssertEqual(flow.batchReview(adjustedRow).kind, .needsCorrection)
-        try await flow.selectVerifiedBatchRows(batchID: batchID, items: [adjustedRow])
+        flow.restoreBatchItemID = adjustedRow.id
+        try await flow.appendBatchFiles([original])
+        let replaced = try XCTUnwrap(flow.batch?.items[4])
+        XCTAssertNotEqual(replaced.imagePath, adjustedRow.imagePath)
+        XCTAssertEqual(replaced.error, try XCTUnwrap(adjustedRow.error))
+        XCTAssertEqual(replaced.boxes[.score], adjusted)
+        XCTAssertEqual(replaced.reading?.score, 9_981_902)
+        XCTAssertEqual(flow.batchReview(replaced).kind, .needsCorrection)
+        try await flow.selectVerifiedBatchRows(batchID: batchID, items: [replaced])
         XCTAssertFalse(flow.batchReview(try XCTUnwrap(flow.batch?.items[4])).isSelected)
         try await flow.selectBatchRow(batchID: batchID, item: current[1], selected: true, approveWeak: true)
         var draft = flow.batchReview(rows[2]).draft

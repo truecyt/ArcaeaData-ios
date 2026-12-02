@@ -42,6 +42,10 @@ public struct OcrBatchItem: Codable, Equatable, Sendable, Identifiable {
     public var confirmedRecord: ScoreRecord?
     public var regionsRequireReview: Bool?
 
+    public var regionReviewMessage: String? {
+        regionsRequireReview == true ? "框位已调整，请重新识别或对照原图校对后再勾选。" : nil
+    }
+
     public var pausedAfterProcessing: Self {
         guard status == .processing else { return self }
         var paused = self

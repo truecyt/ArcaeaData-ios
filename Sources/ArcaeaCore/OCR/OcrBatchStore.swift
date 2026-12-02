@@ -311,7 +311,8 @@ public final class OcrBatchStore {
                     sourceByteCount: data.count, byteCount: imported.byteCount, pixelWidth: imported.pixelWidth,
                     pixelHeight: imported.pixelHeight, duplicateOf: nil, status: previous.draft != nil || previous.reading != nil ? .review : .ready,
                     boxes: previous.boxes, readingJSON: previous.readingJSON, draftJSON: previous.draftJSON,
-                    diagnostics: previous.diagnostics, error: nil, confirmedRecord: nil
+                    diagnostics: previous.diagnostics, error: previous.regionReviewMessage, confirmedRecord: nil,
+                    regionsRequireReview: previous.regionsRequireReview
                 )
                 batch.items[index] = replacement
                 for duplicateIndex in batch.items.indices where batch.items[duplicateIndex].duplicateOf == previous.id {

@@ -859,7 +859,7 @@ final class OcrFlowCoordinator: ObservableObject {
         if let draft { item.draft = draft }
         if let reading { item.reading = reading }
         if let status { item.status = status }
-        item.error = error ?? (item.regionsRequireReview == true ? "框位已调整，请重新识别或对照原图校对后再勾选。" : nil)
+        item.error = error ?? item.regionReviewMessage
         editingBatchItem = item
         let acceptedItem = item
         let generation = batchGeneration
