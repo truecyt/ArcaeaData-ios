@@ -9,6 +9,7 @@ on:
         options:
           - all
           - ocr
+          - ocr-confirmation
           - release
         default: all
       ocr_samples:
@@ -1017,6 +1018,14 @@ jobs:
             for suite in OcrEvidenceTests OcrVisionTests OcrReadingTests OcrScriptSafetyTests OcrImageNormalizerTests OcrClipboardImportTests OcrBatchAppTests; do
               test_args+=("-only-testing:ArcaeaDataTests/$suite")
             done
+          elif [[ "$TEST_SCOPE" == "ocr-confirmation" ]]; then
+            test_args=(
+              -parallel-testing-enabled NO
+              -only-testing:ArcaeaDataTests/OcrSummaryConfirmationTests
+              -only-testing:ArcaeaDataTests/OcrEvidenceTests
+              -only-testing:ArcaeaDataTests/OcrReadingTests/testVerifiedScoreAcceptsVerifiedAndRepairedOnlyWhenFormulaMatches
+              -only-testing:ArcaeaDataTests/OcrScriptSafetyTests/testRejectsChangedBundleAndAnchorMismatch
+            )
           fi
 
           xcodebuild test-without-building \
