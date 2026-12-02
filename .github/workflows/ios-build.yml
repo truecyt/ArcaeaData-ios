@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       test_scope:
-        description: XCTest selection
+        description: Build and test selection (release skips XCTest)
         type: choice
         options:
           - all
           - ocr
+          - release
         default: all
       ocr_samples:
         description: Include temporary private OCR comparison fixtures
@@ -847,6 +848,7 @@ jobs:
           xcodegen generate
 
       - name: Select available iOS simulator
+        if: inputs.test_scope != 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -911,6 +913,7 @@ jobs:
           PY
 
       - name: Run unit tests
+        if: inputs.test_scope != 'release'
         env:
           TEST_SCOPE: ${{ inputs.test_scope || 'all' }}
         run: |
@@ -1063,6 +1066,7 @@ jobs:
 
           app_path="$work_dir/DerivedData/Build/Products/Release-iphoneos/ArcaeaData.app"
           test -f "$app_path/Info.plist"
+          test -s "$app_path/Assets.car"
           test -d "$app_path/Frameworks/ArcaeaCore.framework"
           test -f "$app_path/Catalog/catalog-v2.db"
           test -f "$app_path/OCR/index.html"
@@ -1089,6 +1093,9 @@ jobs:
           assert "CFBundleURLTypes" not in info
           assert "ArcaeaAppGroupID" not in info
           assert info["NSAppTransportSecurity"]["NSAllowsLocalNetworking"] is True
+          for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+              primary = info[key]["CFBundlePrimaryIcon"]
+              assert primary["CFBundleIconName"] == "AppIcon" and primary["CFBundleIconFiles"]
           PY
 
           mkdir -p "$work_dir/Payload" build
