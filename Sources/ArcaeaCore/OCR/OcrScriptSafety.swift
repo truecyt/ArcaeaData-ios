@@ -26,8 +26,37 @@ public enum OcrScriptSafety {
     """
 
     static let observationsHelper = """
-    function arcaeaRegionEvidence(result, scores, fars, losts, clear, ambiguous) {
-      const flags = [];
+    function arcaeaClearEvidence(titles, strips) {
+      const text = [...strips, ...titles].join(' ');
+      const positive = /\\b(?:PURE\\s*MEM\\w*|FULL\\s*REC\\w*|TRACK\\s*COMP\\w*|EASY\\s*CLEAR|HARD\\s*CLEAR)\\b/i.test(text);
+      const negative = /\\bTRACK\\s*L[O0]ST\\b/i.test(text);
+      return {value: je(titles, strips), conflict: positive && negative};
+    }
+    function arcaeaChartChoices(selected, candidates, difficulty, level, result, flags) {
+      if (!selected) return [];
+      if (difficulty && selected.difficulty !== difficulty || level && selected.level !== level) flags.push('chart');
+      const source = candidates.find(candidate => candidate.song.charts.some(chart => chart.id === selected.id));
+      if (!source) return [];
+      const ids = new Set([selected.sequence]);
+      for (const candidate of candidates) {
+        if (candidate.confidence < source.confidence || (candidate.confidence === source.confidence &&
+            candidate.evidenceSum < source.evidenceSum)) continue;
+        const variantJacket = candidate.matchedBy === 'jacket' && candidate.chart.jacket &&
+            candidate.chart.jacket !== candidate.song.jacket;
+        for (const chart of variantJacket ? [candidate.chart] : candidate.song.charts) {
+          if (difficulty && chart.difficulty !== difficulty || level && chart.level !== level) continue;
+          if (be({notes:chart.notes, score:result.score, far:result.far, lost:result.lost}).valid) ids.add(chart.sequence);
+        }
+      }
+      return [...ids].filter(Number.isInteger);
+    }
+    function arcaeaObservations(scores, fars, losts, chartIDs, labels={}) {
+      const truncated = [scores,fars,losts,chartIDs].some(values => values.length > 64);
+      return {scores:scores.slice(0,64), fars:fars.slice(0,64), losts:losts.slice(0,64),
+              chartIDs:chartIDs.slice(0,64), pure:labels.pure, shinyPure:labels.shinyPure, truncated};
+    }
+    function arcaeaRegionEvidence(result, scores, fars, losts, clear, ambiguous, candidates=[], chart, difficulty, level) {
+      const flags = clear.conflict ? ['clear'] : [];
       const notes = result.chart?.notes;
       let solutions = 0;
       if (scores.length * fars.length * losts.length > 4096) ambiguous = true;
@@ -37,13 +66,14 @@ public enum OcrScriptSafety {
         }
       }
       if (ambiguous || solutions > 1) flags.push('ambiguous');
-      return {reviewFlags: flags, clear, far: fars.includes(result.far) ? result.far : null,
-              lost: losts.includes(result.lost) ? result.lost : null};
+      return {reviewFlags: flags, clear:clear.value, far: fars.includes(result.far) ? result.far : null,
+              lost: losts.includes(result.lost) ? result.lost : null, observations:arcaeaObservations(scores, fars, losts,
+              arcaeaChartChoices(chart, candidates, difficulty, level, result, flags))};
     }
     function arcaeaAutomaticEvidence(result, chart) {
       const labels = result.ocrLabels;
       const rows = [...result.judgmentCandidates, ...(result.ocrRows || [])];
-      const flags = [];
+      const flags = result.ocrClear.conflict ? ['clear'] : [];
       const pairs = new Set();
       for (const row of rows) {
         if (chart && be({notes:chart.notes, score:result.score, far:row.far, lost:row.lost}).valid) {
@@ -57,8 +87,10 @@ public enum OcrScriptSafety {
       if (rows.some(row => row.far === result.far && row.lost === result.lost && row.pure >= 0 &&
           row.pure != null && result.pure != null && row.pure !== result.pure)) flags.push('pure');
       const observed = field => labels[field] === result[field] || rows.some(row => row[field] === result[field]);
-      return {reviewFlags: flags, clear:result.ocrClear, far:observed('far') ? result.far : null,
-              lost:observed('lost') ? result.lost : null};
+      const readings = field => [...new Set([labels[field], ...rows.map(row => row[field])].filter(Number.isInteger))];
+      return {reviewFlags: flags, clear:result.ocrClear.value, far:observed('far') ? result.far : null,
+              lost:observed('lost') ? result.lost : null, observations:arcaeaObservations(result.ocrScores || [], readings('far'),
+              readings('lost'), arcaeaChartChoices(chart, result.candidates || [], result.ocrDifficulty, null, result, flags), labels)};
     }
     """
 
@@ -79,9 +111,10 @@ public enum OcrScriptSafety {
         let replacements = [
             (cropAnchor, "l=Math.min(r/Math.max(1,o),1280/Math.max(1,a)),u=Math.max(1,Math.round(a*l)),i=Math.max(1,Math.round(o*l))"),
             ("recognize:_,detect:F", "recognize:(...args)=>arcaeaBoundedRecognize(()=>_(...args),$),detect:F"),
-            ("return z.debugLog=Bt(", "return Object.assign(z,arcaeaRegionEvidence(z,E,m,y,b(_,O),I.ambiguousPairs?.length>1)),z.debugLog=Bt("),
+            ("map(({song:d,chart:h,confidence:b,matchedBy:v})=>({song:d,chart:h,confidence:b,matchedBy:v}))", "map(({song,chart,confidence,matchedBy,evidenceSum})=>({song,chart,confidence,matchedBy,evidenceSum}))"),
+            ("return z.debugLog=Bt(", "return Object.assign(z,arcaeaRegionEvidence(z,E,m,y,arcaeaClearEvidence(_,O),I.ambiguousPairs?.length>1,J,I.chart,S,L)),z.debugLog=Bt("),
             ("return b?{...e,...b,smallPure:", "return b?{...e,...b,ocrRows:h.flat().map(([pure,far,lost])=>({pure,far,lost})),smallPure:"),
-            ("F.__debugLog=Dt(", "F.ocrClear=je(_,R),F.ocrLabels=Or(_),F.__debugLog=Dt("),
+            ("F.__debugLog=Dt(", "F.ocrClear=arcaeaClearEvidence(_,R),F.ocrLabels=Or(_),F.ocrScores=wr(x),F.ocrDifficulty=Ne(A)??Ne(_)??Ne(P),F.__debugLog=Dt("),
             ("debugLog:n.__debugLog??\"\"", "debugLog:n.__debugLog??\"\",...arcaeaAutomaticEvidence(n,s?.chart)")
         ]
         guard source.hasPrefix("(()=>{"), !source.contains("arcaeaBoundedRecognize"),

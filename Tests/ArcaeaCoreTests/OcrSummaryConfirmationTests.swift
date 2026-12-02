@@ -86,11 +86,27 @@ final class OcrSummaryConfirmationTests: XCTestCase {
         }
     }
 
+    func testIndependentShinyObservationResolvesTwoCrossEngineScores() throws {
+        let weak = native([OcrTextCandidate(field: .title, text: song.title, confidence: 0.99),
+            OcrTextCandidate(field: .difficulty, text: "FTR", confidence: 0.99),
+            OcrTextCandidate(field: .score, text: "9981901", confidence: 0.40),
+            OcrTextCandidate(field: .far, text: "3", confidence: 0.95),
+            OcrTextCandidate(field: .lost, text: "0", confidence: 0.95)])
+        XCTAssertTrue(try fused(vision: weak).reviewSummary(songs: [song]).issues.contains(.ambiguousNumbers))
+        let readings: [String: Any] = ["scores": [9_981_902], "fars": [3], "losts": [0], "shinyPure": 770, "chartIDs": []]
+        let resolved = try fused(["reviewFlags": [], "observations": readings], vision: weak)
+        XCTAssertEqual(resolved.reviewSummary(songs: [song]).score?.judgments, judgments)
+    }
+
     func testBundledFallbackReportsObservedDigitsAndAmbiguousCombinations() throws {
         let file = try XCTUnwrap(Bundle.main.url(forResource: "recognize.js", withExtension: nil, subdirectory: "OCR"))
         var script = String(decoding: try OcrScriptSafety.protect(Data(contentsOf: file)), as: UTF8.self)
         let end = try XCTUnwrap(script.range(of: "})();", options: .backwards))
-        script.insert(contentsOf: "window.region = arcaeaRegionEvidence; window.auto = arcaeaAutomaticEvidence;", at: end.lowerBound)
+        script.insert(contentsOf: """
+        window.region=arcaeaRegionEvidence; window.auto=arcaeaAutomaticEvidence; window.clear=arcaeaClearEvidence;
+        window.match=(songs,titles)=>{Ae.songs=songs;return ut(titles,'Future',new Set([795]),
+            {scoreCandidates:[9981902],judgmentCandidates:[{pure:792,far:3,lost:0}],jacketMatches:[]})};
+        """, at: end.lowerBound)
         let context = try XCTUnwrap(JSContext())
         context.exceptionHandler = { _, exception in XCTFail(exception?.toString() ?? "JavaScript failed") }
         context.evaluateScript("var window = {addEventListener() {}};" + script)
@@ -98,13 +114,47 @@ final class OcrSummaryConfirmationTests: XCTestCase {
         func result(_ call: String) throws -> [String: Any] {
             try XCTUnwrap(context.evaluateScript(call)?.toDictionary() as? [String: Any])
         }
-        let region = try result("window.region(sample,[9981902,9981901],[3],[0],'cleared',false)")
+        let region = try result("window.region(sample,[9981902,9981901],[3],[0],window.clear([],['FULL RECALL']),false)")
         XCTAssertTrue(try fused(region).reviewSummary(songs: [song]).issues.contains(.ambiguousNumbers))
-        let inferred = try result("window.auto({...sample,ocrLabels:{},judgmentCandidates:[],ocrClear:'unknown'},sample.chart)")
+        let inferred = try result("window.auto({...sample,ocrLabels:{},judgmentCandidates:[],ocrClear:window.clear([],[])},sample.chart)")
         let missing = try fused(inferred).reviewSummary(songs: [song])
         XCTAssertTrue(Set([OcrReviewIssue.missing(.far), .missing(.lost), .clear]).isSubset(of: Set(missing.issues)))
-        let conflict = try result("window.auto({...sample,ocrLabels:{shinyPure:771},judgmentCandidates:[sample],ocrClear:'cleared'},sample.chart)")
+        let conflict = try result("window.auto({...sample,ocrLabels:{shinyPure:771},judgmentCandidates:[sample],ocrClear:window.clear([],['FULL RECALL'])},sample.chart)")
         XCTAssertTrue(try fused(conflict).reviewSummary(songs: [song]).issues.contains(.shinyPure))
+
+        context.evaluateScript("""
+        var makeSong=(id,title)=>({id:String(id),title,aliases:[],artist:'',pack:'Test',charts:[
+          {id:'c'+id,sequence:id,difficulty:'Future',level:'9',notes:795}]});
+        var songs=[makeSong(59,'Iconoclast'),makeSong(60,'Different')];
+        var tied=window.match(songs,[]), named=window.match(songs,['Iconoclast']);
+        var chart=songs[0].charts[0], clear=window.clear([],['FULL RECALL']);
+        """)
+        for choices in ["tied", "named"] {
+            for call in ["window.region({...sample,chart},[9981902],[3],[0],clear,false,\(choices),chart,'Future','9')",
+                "window.auto({...sample,ocrLabels:{},ocrClear:clear,judgmentCandidates:[sample],candidates:\(choices),ocrDifficulty:'Future'},chart)"] {
+                let output = try result(call)
+                XCTAssertEqual(try fused(output).reviewSummary(songs: [song]).score == nil, choices == "tied", call)
+                let identified = native([OcrTextCandidate(field: .title, text: song.title, confidence: 0.99),
+                    OcrTextCandidate(field: .difficulty, text: "FTR", confidence: 0.99)])
+                XCTAssertNotNil(try fused(output, vision: identified).reviewSummary(songs: [song]).score)
+            }
+        }
+        for texts in ["['TRACK LOST','FULL RECALL']", "['TRACK LOST / FULL RECALL']"] {
+            for call in ["window.region(sample,[9981902],[3],[0],window.clear([],\(texts)),false)",
+                "window.auto({...sample,ocrLabels:{},judgmentCandidates:[sample],ocrClear:window.clear([],\(texts))},chart)"] {
+                XCTAssertTrue(try fused(result(call)).reviewSummary(songs: [song]).issues.contains(.clearConflict))
+            }
+        }
+        context.evaluateScript("""
+        songs[0].charts.push({...chart,id:'c61',sequence:61,difficulty:'Beyond'});
+        var siblings=window.match([songs[0]],['Iconoclast']);
+        """)
+        for difficulty in ["null", "'Future'"] {
+            for call in ["window.region({...sample,chart},[9981902],[3],[0],clear,false,siblings,chart,\(difficulty),null)",
+                "window.auto({...sample,ocrLabels:{},judgmentCandidates:[sample],ocrClear:clear,candidates:siblings,ocrDifficulty:\(difficulty)},chart)"] {
+                XCTAssertEqual(try fused(result(call)).reviewSummary(songs: [song]).issues.contains(.ambiguousChart), difficulty == "null")
+            }
+        }
     }
 
     @MainActor

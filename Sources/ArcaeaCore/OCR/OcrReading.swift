@@ -186,9 +186,11 @@ public struct OcrReading: Equatable, Sendable {
             }
             evidence = decoded
         } else if let flags = json["reviewFlags"] as? [String] {
-            let issues = flags.map { flag -> OcrReviewIssue in
+            var issues = flags.map { flag -> OcrReviewIssue in
                 switch flag {
                 case "ambiguous": return .ambiguousNumbers
+                case "chart": return .chartConflict
+                case "clear": return .clearConflict
                 case "pure": return .pure
                 case "shinyPure", "smallPure": return .shinyPure
                 case "far": return .conflicting(.far)
@@ -196,9 +198,18 @@ public struct OcrReading: Equatable, Sendable {
                 default: return .legacy
                 }
             }
+            let observations = try (json["observations"] as? [String: Any]).map { object in
+                try JSONDecoder().decode(OcrFallbackObservations.self, from: JSONSerialization.data(withJSONObject: object))
+            }
+            if let observations {
+                guard [observations.scores, observations.fars, observations.losts, observations.chartIDs].allSatisfy({ $0.count <= 64 }) else {
+                    throw ReadError.missingOrInvalidField("observations")
+                }
+                if observations.chartIDs.count > 1 { issues.append(.ambiguousChart) }
+            }
             let checked = ["verified", "repaired"].contains(json["verification"] as? String ?? "")
             evidence = OcrReviewEvidence(engine: "Tesseract WASM", regions: [:], candidates: [], reviewFields: [],
-                reasons: issues.map(\.description), isSufficient: checked, blockingIssues: issues)
+                reasons: issues.map(\.description), isSufficient: checked, blockingIssues: issues, observations: observations)
         } else { evidence = nil }
         return try OcrReading(chart: chart, score: number(json["score"]), pure: number(json["pure"]),
                               shinyPure: number(json["shinyPure"]), far: number(json["far"]), lost: number(json["lost"]),

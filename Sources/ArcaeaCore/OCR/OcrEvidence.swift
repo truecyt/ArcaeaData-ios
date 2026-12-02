@@ -1,13 +1,14 @@
 import Foundation
 
 public enum OcrReviewIssue: Hashable, Codable, Sendable {
-    case chart, chartConflict, notes, ambiguousNumbers, formula, pure, shinyPure, clear, clearConflict
+    case chart, chartConflict, ambiguousChart, notes, ambiguousNumbers, formula, pure, shinyPure, clear, clearConflict
     case missing(OcrRegionKind), conflicting(OcrRegionKind), legacy
 
     public var description: String {
         switch self {
         case .chart: return "当前曲库无法唯一匹配曲名和难度，请选择谱面。"
         case .chartConflict: return "谱面候选不一致，请核对曲名、难度和谱面编号。"
+        case .ambiguousChart: return "多个谱面同样符合截图读数，请核对曲名和难度。"
         case .notes: return "识别物量与本地谱面不一致，请核对谱面。"
         case .ambiguousNumbers: return "分数、Far、Lost 有多组可行组合，请对照原图选择。"
         case .formula: return "分数、Far、Lost 与谱面物量不满足判定公式，请一起核对。"
@@ -18,6 +19,25 @@ public enum OcrReviewIssue: Hashable, Codable, Sendable {
         case let .missing(field): return "未识别出\(field.label)，请补填。"
         case let .conflicting(field): return "\(field.label) 有冲突的读数，请查看截图局部。"
         case .legacy: return "此结果缺少可区分冲突的识别记录，请手动校对或重新识别。"
+        }
+    }
+}
+
+public struct OcrFallbackObservations: Equatable, Codable, Sendable {
+    let scores: [Int]
+    let fars: [Int]
+    let losts: [Int]
+    let pure: Int?
+    let shinyPure: Int?
+    let chartIDs: [Int]
+    let truncated: Bool?
+
+    func numbers(_ field: OcrRegionKind) -> [Int] {
+        switch field {
+        case .score: return scores
+        case .far: return fars
+        case .lost: return losts
+        default: return []
         }
     }
 }
@@ -42,9 +62,11 @@ public struct OcrReviewEvidence: Equatable, Codable, Sendable {
     public let reasons: [String]
     public let isSufficient: Bool
     public let blockingIssues: [OcrReviewIssue]?
+    let observations: OcrFallbackObservations?
 
     public init(engine: String, regions: [OcrRegionKind: OcrRegionBox], candidates: [OcrTextCandidate],
-                reviewFields: [OcrRegionKind], reasons: [String], isSufficient: Bool, blockingIssues: [OcrReviewIssue]? = nil) {
+                reviewFields: [OcrRegionKind], reasons: [String], isSufficient: Bool, blockingIssues: [OcrReviewIssue]? = nil,
+                observations: OcrFallbackObservations? = nil) {
         self.engine = engine
         self.regions = regions.mapValues { $0.clamped() }
         self.candidates = Array(candidates.prefix(60))
@@ -55,6 +77,7 @@ public struct OcrReviewEvidence: Equatable, Codable, Sendable {
             return issues.filter { seen.insert($0).inserted }
         }
         self.isSufficient = isSufficient && reviewFields.isEmpty && blockingIssues?.isEmpty != false
+        self.observations = observations
     }
 }
 
@@ -119,33 +142,49 @@ public enum OcrCandidateFusion {
         guard let nativeEvidence = native.evidence else { return fallback }
         let nativeChart = native.findLocal(songs: songs)?.chart
         let fallbackChart = fallback.findLocal(songs: songs)?.chart
+        let raw = fallback.evidence?.observations
+        let alternativeIDs = Set(raw?.chartIDs ?? [])
+        let resolved: OcrChart?
+        if alternativeIDs.count > 1, nativeEvidence.blockingIssues?.contains(.chartConflict) == false {
+            if let nativeChart, alternativeIDs.contains(nativeChart.id), !nativeEvidence.reviewFields.contains(.title),
+               !nativeEvidence.reviewFields.contains(.difficulty) { resolved = native.chart }
+            else { resolved = disambiguate(alternativeIDs, using: nativeEvidence.candidates, songs: songs) }
+        } else { resolved = nil }
         let sameChart = nativeChart != nil && nativeChart?.id == fallbackChart?.id
         let useNative = nativeEvidence.isSufficient && (!automatic || sameChart || fallback.chart == nil)
         let base = useNative ? native : fallback
         let other = useNative ? fallback : native
-        let chart = useNative ? nativeChart : fallbackChart
+        let selectedChart = resolved ?? base.chart ?? other.chart
+        let chart = resolved?.findLocal(songs: songs)?.chart ?? (useNative ? nativeChart : fallbackChart ?? nativeChart)
         func observed(_ field: OcrRegionKind) -> Int? { base.number(for: field) ?? other.number(for: field) }
         var issues = nativeEvidence.blockingIssues ?? (nativeEvidence.isSufficient ? [] : [.legacy])
         issues += fallback.evidence?.blockingIssues ?? []
-        if nativeChart == nil || native.score == nil || native.far == nil || native.lost == nil {
-            func options(_ field: OcrRegionKind) -> [Int] {
-                let readings = numbers(field, in: nativeEvidence.candidates).map(\.value)
-                return readings.isEmpty ? fallback.number(for: field).map { [$0] } ?? [] : readings
-            }
-            if solutions(notes: chart?.notes, scores: options(.score), fars: options(.far), losts: options(.lost)).count > 1 {
-                issues.append(.ambiguousNumbers)
-            }
+        if resolved != nil { issues.removeAll { $0 == .ambiguousChart } }
+        func options(_ field: OcrRegionKind) -> [Int] {
+            var values = Set(numbers(field, in: nativeEvidence.candidates).map(\.value))
+            values.formUnion(raw?.numbers(field) ?? [])
+            if let fallbackValue = fallback.number(for: field) { values.insert(fallbackValue) }
+            return Array(values)
+        }
+        let scores = options(.score), fars = options(.far), losts = options(.lost)
+        let exceedsLimit = raw?.truncated == true || scores.count * fars.count * losts.count > 32_768
+        let viable = exceedsLimit ? [] : solutions(notes: chart?.notes, scores: scores, fars: fars, losts: losts, observations: raw)
+        if exceedsLimit || viable.count > 1 { issues.append(.ambiguousNumbers) }
+        if viable.count == 1, let unique = viable.first, raw?.pure != nil || raw?.shinyPure != nil,
+           unique.0 == observed(.score), unique.1.far == observed(.far), unique.1.lost == observed(.lost) {
+            issues.removeAll { $0 == .ambiguousNumbers }
         }
         var reviewFields = nativeEvidence.reviewFields.filter { $0 == .title || $0 == .difficulty }
         if fallback.chart == nil, native.chart != nil, !reviewFields.isEmpty { issues.append(.chartConflict) }
         if let fallbackClaim = fallback.chart {
-            if fallbackChart == nil || (nativeChart != nil && !sameChart && !nativeEvidence.reviewFields.contains(.title)) ||
+            if fallbackChart == nil || (nativeChart != nil && !sameChart && resolved == nil && !nativeEvidence.reviewFields.contains(.title)) ||
                 (fallbackClaim.sequence != nil && fallbackClaim.sequence != fallbackChart?.id) {
                 issues.append(.chartConflict)
             }
             if let fallbackChart, fallbackClaim.notes != fallbackChart.notes { issues.append(.notes) }
-            if let fallbackChart, contradictsChart(fallbackChart, title: fallbackClaim.title,
-                candidates: nativeEvidence.candidates, songs: songs) { issues.append(.chartConflict) }
+            if let reference = resolved?.findLocal(songs: songs)?.chart ?? fallbackChart,
+               contradictsChart(reference, title: resolved?.title ?? fallbackClaim.title,
+                   candidates: nativeEvidence.candidates, songs: songs) { issues.append(.chartConflict) }
         }
         if fallback.verification == "mismatch" { issues.append(.formula) }
         if !["verified", "repaired", "partial", "mismatch"].contains(fallback.verification) { issues.append(.legacy) }
@@ -166,10 +205,14 @@ public enum OcrCandidateFusion {
         let comparableJudgments = useNative || numericFields.allSatisfy { field in
             native.number(for: field).map { $0 == observed(field) } ?? true
         }
-        if comparableJudgments, let chart, let score = observed(.score), let far = observed(.far), let lost = observed(.lost),
+        if let chart, let score = observed(.score), let far = observed(.far), let lost = observed(.lost),
            let judgments = JudgmentRange.from(notes: chart.notes, far: far, lost: lost)?.fromScore(score) {
-            if let pure = other.pure, judgments.pure != pure { issues.append(.pure) }
-            if let shiny = other.shinyPure, judgments.shinyPure != shiny { issues.append(.shinyPure) }
+            if let pure = raw?.pure, judgments.pure != pure { issues.append(.pure) }
+            if let shiny = raw?.shinyPure, judgments.shinyPure != shiny { issues.append(.shinyPure) }
+            if comparableJudgments {
+                if let pure = other.pure, judgments.pure != pure { issues.append(.pure) }
+                if let shiny = other.shinyPure, judgments.shinyPure != shiny { issues.append(.shinyPure) }
+            }
         }
         if let nativeClear = native.cleared, let fallbackClear = fallback.cleared, nativeClear != fallbackClear {
             issues.append(.clearConflict)
@@ -181,12 +224,28 @@ public enum OcrCandidateFusion {
             candidates: nativeEvidence.candidates, reviewFields: reviewFields, reasons: issues.map(\.description),
             isSufficient: machineChecked, blockingIssues: issues)
         let clear = fallback.cleared ?? native.cleared
-        return OcrReading(chart: base.chart ?? other.chart, score: observed(.score), pure: base.pure, shinyPure: base.shinyPure,
+        return OcrReading(chart: selectedChart, score: observed(.score), pure: base.pure, shinyPure: base.shinyPure,
             far: observed(.far), lost: observed(.lost), cleared: clear, verification: evidence.isSufficient ? "verified" : "partial",
             debugLog: OcrDiagnostics.clampLog(native.debugLog + "\n[WASM fallback]\n" + fallback.debugLog), evidence: evidence)
     }
 
-    private static func solutions(notes: Int?, scores: [Int], fars: [Int], losts: [Int]) -> [(Int, Judgments)] {
+    private static func disambiguate(_ ids: Set<Int>, using candidates: [OcrTextCandidate], songs: [Song]) -> OcrChart? {
+        let pool = songs.flatMap { song in song.charts.filter { ids.contains($0.id) }.map { canonical(song, $0) } }
+        guard pool.count == ids.count else { return nil }
+        let strong = candidates.filter { $0.confidence >= reliableConfidence }
+        let titles = Set(strong.filter { $0.field == .title }.map { normalize($0.text) })
+            .intersection(pool.map { normalize($0.title) })
+        let words = Set(strong.filter { $0.field == .difficulty }.flatMap {
+            $0.text.uppercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+        })
+        let difficulties = Difficulty.allCases.filter { words.contains($0.rawValue) || words.contains($0.label.uppercased()) }.map(\.label)
+        let remaining = pool.filter { (titles.isEmpty || titles.contains(normalize($0.title))) &&
+            (difficulties.isEmpty || difficulties.contains($0.difficulty)) }
+        return remaining.count == 1 ? remaining.first : nil
+    }
+
+    private static func solutions(notes: Int?, scores: [Int], fars: [Int], losts: [Int],
+                                  observations: OcrFallbackObservations? = nil) -> [(Int, Judgments)] {
         guard let notes else { return [] }
         var viable: [(Int, Judgments)] = []
         for far in fars {
@@ -194,6 +253,8 @@ public enum OcrCandidateFusion {
                 guard let range = JudgmentRange.from(notes: notes, far: far, lost: lost) else { continue }
                 for score in scores {
                     if let judgments = range.fromScore(score) {
+                        if let pure = observations?.pure, pure != judgments.pure { continue }
+                        if let shiny = observations?.shinyPure, shiny != judgments.shinyPure { continue }
                         viable.append((score, judgments))
                         if viable.count == 2 { return viable }
                     }
