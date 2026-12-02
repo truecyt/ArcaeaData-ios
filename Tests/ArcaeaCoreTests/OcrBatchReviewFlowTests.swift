@@ -1,4 +1,5 @@
 import ArcaeaCore
+import Combine
 @testable import ArcaeaData
 import UIKit
 import XCTest
@@ -187,6 +188,90 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         XCTAssertEqual(reopened.batch?.items.map(\.status), [.review, .review, .review])
         XCTAssertTrue(app.scores.isEmpty)
         reopened.finish()
+    }
+
+    @MainActor
+    func testRapidInlineDraftsSurviveSwitchAndImmediateClose() async throws {
+        let app = try await appStore()
+        let directory = root.appendingPathComponent("batch")
+        let flow = OcrFlowCoordinator(store: app, batchRoot: directory)
+        let batchID = try await append(["first", "second"], to: flow)
+        let rows = try XCTUnwrap(flow.batch?.items)
+        let buffer = OcrBatchInlineDrafts()
+        var first = OcrBatchInlineDrafts.Edit(chartID: 59, draft: ScoreDraft(record: nil, notes: 795))
+        first.draft.score = "998"
+        buffer.update(first, batchID: batchID, item: rows[0], coordinator: flow)
+        let dismissed = expectation(description: "Close the overview with several pending edits")
+        let dismissal = flow.$isPresented.dropFirst().filter { !$0 }.first().sink { _ in dismissed.fulfill() }
+        var didContinue = false
+        let observation = flow.$batch.sink { manifest in
+            guard !didContinue, manifest?.items.first?.draftJSON != nil else { return }
+            didContinue = true
+            var second = first
+            second.draft.score = "77"
+            buffer.update(second, batchID: batchID, item: rows[1], coordinator: flow)
+            first.draft.score = "9981902"
+            first.draft.far = "3"
+            buffer.update(first, batchID: batchID, item: rows[0], coordinator: flow)
+            second.draft.lost = "2"
+            buffer.update(second, batchID: batchID, item: rows[1], coordinator: flow)
+            buffer.closeOverview(batchID: batchID, coordinator: flow)
+        }
+        await fulfillment(of: [dismissed], timeout: 5)
+        observation.cancel()
+        dismissal.cancel()
+        XCTAssertFalse(flow.isPresented)
+        XCTAssertFalse(buffer.hasPending)
+        let reopened = OcrFlowCoordinator(store: app, batchRoot: directory)
+        reopened.beginImport()
+        try await reopened.waitForBatchWrites()
+        let restored = try XCTUnwrap(reopened.batch?.items).map(reopened.batchReview)
+        XCTAssertEqual(restored.map(\.draft.score), ["9981902", "77"])
+        XCTAssertEqual(restored.map(\.draft.far), ["3", ""])
+        XCTAssertEqual(restored.map(\.draft.lost), ["", "2"])
+        XCTAssertEqual(restored.map(\.isSelected), [false, false])
+        XCTAssertTrue(app.scores.isEmpty)
+        reopened.finish()
+    }
+
+    @MainActor
+    func testFailedInlineDraftCanRebaseOnRetryOrDiscardAndClose() async throws {
+        let app = try await appStore()
+        let directory = root.appendingPathComponent("batch")
+        let flow = OcrFlowCoordinator(store: app, batchRoot: directory)
+        let batchID = try await append(["draft"], to: flow)
+        let original = try XCTUnwrap(flow.batch?.items.first)
+        let buffer = OcrBatchInlineDrafts()
+        var edited = OcrBatchInlineDrafts.Edit(chartID: 59, draft: ScoreDraft(record: nil, notes: 795))
+        edited.draft.score = "998"
+        try await flow.editBatchRow(batchID: batchID, item: original, chartID: 59, draft: edited.draft)
+        edited.draft.score = "9981902"
+        buffer.update(edited, batchID: batchID, item: original, coordinator: flow)
+        try await flow.waitForBatchWrites()
+        XCTAssertTrue(buffer.failed(original.id))
+        XCTAssertEqual(buffer.edit(for: original.id)?.draft.score, "9981902")
+        buffer.retry(batchID: batchID, item: try XCTUnwrap(flow.batch?.items.first), coordinator: flow)
+        try await flow.waitForBatchWrites()
+        XCTAssertFalse(buffer.hasPending)
+        let accepted = try XCTUnwrap(flow.batch?.items.first)
+        XCTAssertEqual(flow.batchReview(accepted).draft.score, "9981902")
+        let manifest = directory.appendingPathComponent("active.json")
+        let held = directory.appendingPathComponent("held.json")
+        try FileManager.default.moveItem(at: manifest, to: held)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        edited.draft.far = "37"
+        buffer.update(edited, batchID: batchID, item: accepted, coordinator: flow)
+        try await flow.waitForBatchWrites()
+        XCTAssertTrue(buffer.hasFailure)
+        buffer.discardFailed(original.id)
+        XCTAssertFalse(buffer.hasPending)
+        buffer.closeOverview(batchID: batchID, coordinator: flow)
+        XCTAssertFalse(flow.isPresented)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.moveItem(at: held, to: manifest)
+        let stored = try XCTUnwrap(OcrBatchStore(root: directory).load()?.items.first)
+        XCTAssertEqual(stored, accepted)
+        XCTAssertTrue(app.scores.isEmpty)
     }
 
     @MainActor

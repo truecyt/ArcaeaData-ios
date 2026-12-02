@@ -15,6 +15,7 @@ struct OcrFlowHost: View {
                 OcrRegionEditorView(coordinator: coordinator, imported: imported, image: image)
             } else if let batch = coordinator.batch, coordinator.showsBatchList {
                 OcrBatchView(coordinator: coordinator, batch: batch)
+                    .id(batch.id)
             } else {
                 OcrImportView(coordinator: coordinator)
             }
@@ -71,7 +72,7 @@ struct OcrFlowHost: View {
         }
         .modifier(OcrAuxiliaryPresentation(coordinator: coordinator, isActive: coordinator.resultState == nil))
         .onDrop(of: [UTType.image.identifier], isTargeted: nil) { providers in
-            guard !coordinator.isBatchBusy, !coordinator.isImporting, coordinator.activeBatchItemID == nil,
+            guard !coordinator.isBatchBusy, !coordinator.isImporting, coordinator.batchProgress == nil, coordinator.activeBatchItemID == nil,
                   coordinator.imported == nil, coordinator.batch?.status != .submitting else { return false }
             coordinator.importProviders(providers, forceBatch: true)
             return true

@@ -204,7 +204,7 @@ private struct OcrSourceActions: View {
 }
 
 @MainActor
-private struct OcrChartPicker: View {
+struct OcrChartPicker: View {
     let songs: [Song]
     var onChoose: (Song, Chart) -> Void
     @Environment(\.dismiss) private var dismiss

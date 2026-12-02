@@ -687,7 +687,7 @@ final class OcrFlowCoordinator: ObservableObject {
         return session
     }
 
-    private func enqueueBatchWrite(_ operation: @escaping @MainActor () async throws -> Void) {
+    func enqueueBatchWrite(_ operation: @escaping @MainActor () async throws -> Void) {
         let previous = batchWrites
         batchWrites = Task { @MainActor [weak self] in
             _ = try? await previous?.value
@@ -977,10 +977,12 @@ final class OcrFlowCoordinator: ObservableObject {
 
     func cancelBatch() async throws {
         await stopBatchQueue()
-        try await waitForBatchWrites()
+        _ = try? await batchWrites?.value
         cancelRecognition()
         batchGeneration = UUID()
         batch = try await durableBatchSession().cancel()
+        batchWrites = nil
+        batchWriteError = nil
         pendingQueueResult = nil
         batchQueueNeedsRetry = false
         releaseBatchImage()

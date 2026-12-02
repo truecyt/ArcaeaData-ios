@@ -16,6 +16,7 @@ struct OcrBatchRowReview {
     let kind: Kind
     let issues: [OcrReviewIssue]
     let chartID: Int?
+    let detectedChart: OcrChart?
     let draft: ScoreDraft
     let isSelected: Bool
     let hasManualDraft: Bool
@@ -25,6 +26,7 @@ struct OcrBatchRowReview {
     init(item: OcrBatchItem, songs: [Song], charts: [Int: Chart]) {
         let state = item.draft
         let reading = item.reading ?? state?.embeddedReading
+        detectedChart = reading?.chart
         let summary = reading?.reviewSummary(songs: songs)
         let approved = item.confirmedRecord
         let editedID: Int?
