@@ -10,6 +10,7 @@ on:
           - all
           - ocr
           - ocr-confirmation
+          - batch-review
           - release
         default: all
       ocr_samples:
@@ -1025,6 +1026,16 @@ jobs:
               -only-testing:ArcaeaDataTests/OcrEvidenceTests
               -only-testing:ArcaeaDataTests/OcrReadingTests/testVerifiedScoreAcceptsVerifiedAndRepairedOnlyWhenFormulaMatches
               -only-testing:ArcaeaDataTests/OcrScriptSafetyTests/testRejectsChangedBundleAndAnchorMismatch
+            )
+          elif [[ "$TEST_SCOPE" == "batch-review" ]]; then
+            test_args=(
+              -parallel-testing-enabled NO
+              -only-testing:ArcaeaDataTests/OcrBatchReviewFlowTests
+              -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testSelectedRowsCommitInImportOrderAndDeselectKeepsDraftForSecondSave
+              -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testPartialReceiptSurvivesUndoAndLastPendingRemovalClosesBatch
+              -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testSQLCommitBeforeManifestCompletionReconcilesWithoutCatalogAndSurvivesUndo
+              -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testHighestScoreStableTieJudgmentsClearAndUnknownRowsSurvive
+              -only-testing:ArcaeaDataTests/OcrSummaryConfirmationTests/testSingleAndBatchConfirmOnceForTheDisplayedReview
             )
           fi
 
