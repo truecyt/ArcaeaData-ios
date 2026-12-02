@@ -10,7 +10,7 @@ enum OcrBatchField: Hashable {
         case .shinyPure: self = .shinyPure
         case .clear, .clearConflict: self = .clear
         case .pure: self = .far
-        case let .missing(kind), let .conflicting(kind):
+        case let .missing(kind), let .conflicting(kind), let .invalidCount(kind):
             switch kind {
             case .title, .difficulty: self = .chart
             case .score: self = .score

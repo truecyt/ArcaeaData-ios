@@ -89,7 +89,12 @@ struct OcrBatchRowReview {
         if chart == nil { issues.append(.chart) }
         if draft.clearStatus.value == nil { issues.append(.clear) }
         for (field, text) in [(OcrRegionKind.score, draft.score), (.far, draft.far), (.lost, draft.lost)] {
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append(.missing(field)) }
+            let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input.isEmpty { issues.append(.missing(field)) }
+            else if field != .score, let chart, chart.notes > 0,
+                    Int(input).map({ (0...chart.notes).contains($0) }) != true {
+                issues.append(.invalidCount(field))
+            }
         }
         guard issues.isEmpty, let chart else { return issues }
         do { _ = try validatedRecord(draft, chart: chart) }

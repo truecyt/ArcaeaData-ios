@@ -103,8 +103,23 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         XCTAssertFalse(flow.batchReview(try XCTUnwrap(flow.batch?.items[4])).isSelected)
         try await flow.selectBatchRow(batchID: batchID, item: current[1], selected: true, approveWeak: true)
         var draft = flow.batchReview(rows[2]).draft
+        let problems: [(String, String, [OcrReviewIssue], [OcrBatchField])] = [
+            ("-1", "0", [.invalidCount(.far)], [.far]), ("3", "abc", [.invalidCount(.lost)], [.lost]),
+            ("796", "800", [.invalidCount(.far), .invalidCount(.lost)], [.far, .lost]),
+            ("500", "500", [.formula], [.score])
+        ]
+        for (far, lost, expectedIssues, fields) in problems {
+            draft.far = far
+            draft.lost = lost
+            try await flow.editBatchRow(batchID: batchID, item: try XCTUnwrap(flow.batch?.items[2]), chartID: 59, draft: draft)
+            let review = flow.batchReview(try XCTUnwrap(flow.batch?.items[2]))
+            XCTAssertEqual(review.issues, expectedIssues)
+            XCTAssertEqual(review.issues.map(OcrBatchField.init), fields)
+            XCTAssertFalse(review.isSelected)
+        }
         draft.far = "3"
-        try await flow.editBatchRow(batchID: batchID, item: rows[2], chartID: 59, draft: draft, approve: true)
+        draft.lost = "0"
+        try await flow.editBatchRow(batchID: batchID, item: try XCTUnwrap(flow.batch?.items[2]), chartID: 59, draft: draft, approve: true)
         current = try XCTUnwrap(flow.batch?.items)
         XCTAssertEqual(flow.batchReview(current[2]).kind, .approved)
         draft.far = ""
@@ -282,24 +297,33 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         var attempts: [String] = []
         let flow = OcrFlowCoordinator(store: app, batchRoot: directory) { image, _ in
             attempts.append(image.fileName)
-            if attempts.count == 1 {
+            if attempts.count == 2 {
                 try FileManager.default.removeItem(at: manifest)
                 try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
             }
             return try self.output(image.fileName)
         }
-        let batchID = try await append(["first", "last"], to: flow)
+        let batchID = try await append(["first", "interrupted", "last"], to: flow)
         flow.startBatchRecognition(batchID: batchID)
         await flow.waitForBatchRecognition()
         XCTAssertTrue(flow.batchQueueNeedsRetry)
-        XCTAssertEqual(attempts.count, 1)
-        XCTAssertNil(flow.batch?.items[1].reading)
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(flow.batch?.items.map(\.status), [.review, .processing, .ready])
+        XCTAssertEqual(flow.batch?.status, .running)
+        XCTAssertNil(flow.batchProgress)
+        OcrBatchInlineDrafts().closeOverview(batchID: batchID, coordinator: flow)
+        XCTAssertFalse(flow.isPresented)
+        flow.presentationDidDismiss()
+        flow.beginImport()
+        try await flow.waitForBatchWrites()
+        XCTAssertTrue(flow.batchQueueNeedsRetry)
+        XCTAssertEqual(flow.batch?.items.first?.reading?.score, 9_981_902)
         try FileManager.default.removeItem(at: manifest)
         flow.startBatchRecognition(batchID: batchID)
         await flow.waitForBatchRecognition()
         let persisted = try XCTUnwrap(OcrBatchStore(root: directory).load())
         XCTAssertEqual(attempts, persisted.items.map(\.fileName))
-        XCTAssertEqual(persisted.items.map(\.status), [.review, .review])
+        XCTAssertEqual(persisted.items.map(\.status), [.review, .review, .review])
         XCTAssertTrue(app.scores.isEmpty)
         flow.finish()
     }

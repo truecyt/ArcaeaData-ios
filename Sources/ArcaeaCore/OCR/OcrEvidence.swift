@@ -2,7 +2,7 @@ import Foundation
 
 public enum OcrReviewIssue: Hashable, Codable, Sendable {
     case chart, chartConflict, ambiguousChart, notes, ambiguousNumbers, formula, pure, shinyPure, clear, clearConflict
-    case missing(OcrRegionKind), conflicting(OcrRegionKind), legacy
+    case missing(OcrRegionKind), conflicting(OcrRegionKind), invalidCount(OcrRegionKind), legacy
 
     public var description: String {
         switch self {
@@ -18,6 +18,7 @@ public enum OcrReviewIssue: Hashable, Codable, Sendable {
         case .clearConflict: return "通关状态读数不一致，请对照原图选择。"
         case let .missing(field): return "未识别出\(field.label)，请补填。"
         case let .conflicting(field): return "\(field.label) 有冲突的读数，请查看截图局部。"
+        case let .invalidCount(field): return "\(field.label) 须为 0 至谱面物量之间的整数。"
         case .legacy: return "此结果缺少可区分冲突的识别记录，请手动校对或重新识别。"
         }
     }

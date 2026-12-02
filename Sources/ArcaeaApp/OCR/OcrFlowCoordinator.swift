@@ -942,8 +942,12 @@ final class OcrFlowCoordinator: ObservableObject {
     }
 
     func pauseBatch(dismiss: Bool) async throws {
-        await stopBatchQueue()
-        try await returnToBatchList()
+        if !dismiss || queueTask != nil || activeBatchItemID != nil {
+            await stopBatchQueue()
+            try await returnToBatchList()
+        } else {
+            try await waitForBatchWrites()
+        }
         if dismiss {
             isBatchBusy = false
             finish()

@@ -24,7 +24,7 @@ final class OcrBatchInlineDrafts: ObservableObject {
 
     func closeOverview(batchID: UUID, coordinator: OcrFlowCoordinator) {
         guard let batch = coordinator.batch, batch.id == batchID else { return }
-        if !coordinator.batchEditable || (batch.status == .paused && coordinator.batchProgress == nil && !hasPending) {
+        if !coordinator.batchEditable || !hasPending {
             coordinator.finish()
             return
         }
