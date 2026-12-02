@@ -115,7 +115,17 @@ struct OcrFieldReviewNotice: View {
     }
 
     var body: some View {
-        if formulaConflict || evidence?.isSufficient == false || evidence?.reviewFields.isEmpty == false {
+        if let issues = evidence?.blockingIssues {
+            if formulaConflict || !issues.isEmpty {
+                Section("需要核对") {
+                    if formulaConflict, !issues.contains(.formula) {
+                        Text(OcrReviewIssue.formula.description)
+                    }
+                    ForEach(issues, id: \.self) { issue in Text(issue.description) }
+                }
+                .listRowBackground(Ink.color(Ink.surface))
+            }
+        } else if formulaConflict || evidence?.isSufficient == false || evidence?.reviewFields.isEmpty == false {
             Section("需要核对") {
                 if formulaConflict {
                     Label("分数、Far、Lost 存在公式冲突，请共同核对。", systemImage: "exclamationmark.circle")

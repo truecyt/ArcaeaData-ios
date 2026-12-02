@@ -20,7 +20,7 @@ enum OcrRecognitionPipeline {
                 cleared: nil, debugLog: "[Apple Vision] unavailable \(error.localizedDescription)")
         }
         try Task.checkCancellation()
-        if regions != nil, native.evidence?.isSufficient == true {
+        if regions != nil, native.cleared != nil, native.evidence?.isSufficient == true {
             return OcrRunOutput(reading: native, consoleLines: [], elapsedMs: Int64(Date().timeIntervalSince(start) * 1000))
         }
         progress("正在用备用引擎复核与匹配曲绘…")
@@ -36,13 +36,15 @@ enum OcrRecognitionPipeline {
         catch {
             try Task.checkCancellation()
             let evidence = native.evidence
+            var issues = evidence?.blockingIssues ?? [.legacy]
+            if native.chart != nil, evidence?.reviewFields.contains(.title) == true { issues.append(.chartConflict) }
             let reading = OcrReading(chart: native.chart, score: native.score, pure: native.pure,
                 shinyPure: native.shinyPure, far: native.far, lost: native.lost, cleared: native.cleared,
-                verification: "partial", message: "备用识别未完成。请调整框位重试，或手动选择谱面并校对分数、Far、Lost。",
+                verification: "partial",
                 debugLog: OcrDiagnostics.clampLog(native.debugLog + "\n[WASM fallback] " + error.localizedDescription),
                 evidence: OcrReviewEvidence(engine: "Apple Vision (fallback incomplete)", regions: boxes,
-                    candidates: evidence?.candidates ?? [], reviewFields: OcrRegionKind.allCases,
-                    reasons: ["备用识别未完成，请人工确认。"], isSufficient: false))
+                    candidates: evidence?.candidates ?? [], reviewFields: evidence?.reviewFields ?? OcrRegionKind.allCases,
+                    reasons: issues.map(\.description), isSufficient: false, blockingIssues: issues))
             return OcrRunOutput(reading: reading, consoleLines: (error as? OcrRunFailure)?.consoleLines ?? [],
                 elapsedMs: Int64(Date().timeIntervalSince(start) * 1000))
         }

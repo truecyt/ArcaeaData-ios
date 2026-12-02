@@ -1,5 +1,27 @@
 import Foundation
 
+public enum OcrReviewIssue: Hashable, Codable, Sendable {
+    case chart, chartConflict, notes, ambiguousNumbers, formula, pure, shinyPure, clear, clearConflict
+    case missing(OcrRegionKind), conflicting(OcrRegionKind), legacy
+
+    public var description: String {
+        switch self {
+        case .chart: return "当前曲库无法唯一匹配曲名和难度，请选择谱面。"
+        case .chartConflict: return "谱面候选不一致，请核对曲名、难度和谱面编号。"
+        case .notes: return "识别物量与本地谱面不一致，请核对谱面。"
+        case .ambiguousNumbers: return "分数、Far、Lost 有多组可行组合，请对照原图选择。"
+        case .formula: return "分数、Far、Lost 与谱面物量不满足判定公式，请一起核对。"
+        case .pure: return "Pure 与谱面物量、Far、Lost 不一致，请核对判定。"
+        case .shinyPure: return "大 Pure 与分数、Far、Lost 不一致，请核对判定。"
+        case .clear: return "未识别出通关状态，请选择已通关或未通关。"
+        case .clearConflict: return "通关状态读数不一致，请对照原图选择。"
+        case let .missing(field): return "未识别出\(field.label)，请补填。"
+        case let .conflicting(field): return "\(field.label) 有冲突的读数，请查看截图局部。"
+        case .legacy: return "此结果缺少可区分冲突的识别记录，请手动校对或重新识别。"
+        }
+    }
+}
+
 public struct OcrTextCandidate: Equatable, Codable, Sendable {
     public let field: OcrRegionKind
     public let text: String
@@ -19,15 +41,20 @@ public struct OcrReviewEvidence: Equatable, Codable, Sendable {
     public let reviewFields: [OcrRegionKind]
     public let reasons: [String]
     public let isSufficient: Bool
+    public let blockingIssues: [OcrReviewIssue]?
 
     public init(engine: String, regions: [OcrRegionKind: OcrRegionBox], candidates: [OcrTextCandidate],
-                reviewFields: [OcrRegionKind], reasons: [String], isSufficient: Bool) {
+                reviewFields: [OcrRegionKind], reasons: [String], isSufficient: Bool, blockingIssues: [OcrReviewIssue]? = nil) {
         self.engine = engine
         self.regions = regions.mapValues { $0.clamped() }
         self.candidates = Array(candidates.prefix(60))
         self.reviewFields = OcrRegionKind.allCases.filter { reviewFields.contains($0) }
         self.reasons = Array(reasons.prefix(8)).map { String($0.prefix(256)) }
-        self.isSufficient = isSufficient && reviewFields.isEmpty
+        self.blockingIssues = blockingIssues.map { issues in
+            var seen = Set<OcrReviewIssue>()
+            return issues.filter { seen.insert($0).inserted }
+        }
+        self.isSufficient = isSufficient && reviewFields.isEmpty && blockingIssues?.isEmpty != false
     }
 }
 
@@ -41,7 +68,7 @@ public enum OcrCandidateFusion {
     }
 
     public static func resolve(candidates: [OcrTextCandidate], regions: [OcrRegionKind: OcrRegionBox],
-                               songs: [Song], cleared: Bool?, debugLog: String = "") -> OcrReading {
+                               songs: [Song], cleared: Bool?, clearConflict: Bool = false, debugLog: String = "") -> OcrReading {
         let bounded = Array(candidates.prefix(60))
         let matches = chartCandidates(bounded, songs: songs)
         let selected = matches.first
@@ -50,24 +77,16 @@ public enum OcrCandidateFusion {
         let losts = numbers(.lost, in: bounded)
         var reviewFields: [OcrRegionKind] = []
         var reasons: [String] = []
+        var issues: [OcrReviewIssue] = clearConflict ? [.clearConflict] : []
+        if matches.count > 1 { issues.append(.chartConflict) }
         if matches.count != 1 || (selected?.confidence ?? 0) < reliableConfidence {
             reviewFields += [.title, .difficulty]
             reasons.append("曲名或难度证据不足，请确认谱面。")
         }
-        var solutions: [(Int, Judgments)] = []
-        if matches.count == 1, let selected {
-            for score in scores {
-                for far in fars {
-                    for lost in losts {
-                        if let judgments = JudgmentRange.from(notes: selected.chart.notes, far: far.value,
-                            lost: lost.value)?.fromScore(score.value) {
-                            solutions.append((score.value, judgments))
-                        }
-                    }
-                }
-            }
-        }
+        let solutions = matches.count == 1 ? Self.solutions(notes: selected?.chart.notes, scores: scores.map(\.value),
+            fars: fars.map(\.value), losts: losts.map(\.value)) : []
         let solution = solutions.count == 1 ? solutions.first : nil
+        if solutions.count > 1 { issues.append(.ambiguousNumbers) }
         if solution == nil {
             reviewFields += numericFields
             reasons.append(solutions.isEmpty ? "分数、Far、Lost 未能通过整数判定公式，请一起校对。"
@@ -79,6 +98,7 @@ public enum OcrCandidateFusion {
             let options = numbers(field, in: bounded)
             let value = values[field] ?? nil
             let strong = options.filter { $0.confidence >= reliableConfidence }
+            if strong.contains(where: { $0.value != value }) { issues.append(.conflicting(field)) }
             if !strong.contains(where: { $0.value == value }) {
                 reviewFields.append(field)
                 reasons.append("\(field.label) 视觉置信度不足，请查看截图局部。")
@@ -88,7 +108,7 @@ public enum OcrCandidateFusion {
             }
         }
         let evidence = OcrReviewEvidence(engine: "Apple Vision", regions: regions, candidates: bounded,
-            reviewFields: reviewFields, reasons: reasons, isSufficient: reviewFields.isEmpty)
+            reviewFields: reviewFields, reasons: reasons, isSufficient: reviewFields.isEmpty, blockingIssues: issues)
         return OcrReading(chart: selected.map { canonical($0.song, $0.chart) }, score: values[.score] ?? nil,
             pure: solution?.1.pure, shinyPure: solution?.1.shinyPure, far: values[.far] ?? nil,
             lost: values[.lost] ?? nil, cleared: cleared, verification: evidence.isSufficient ? "verified" : "partial",
@@ -97,56 +117,107 @@ public enum OcrCandidateFusion {
 
     public static func fuse(native: OcrReading, fallback: OcrReading, songs: [Song], automatic: Bool) -> OcrReading {
         guard let nativeEvidence = native.evidence else { return fallback }
-        let sameChart = native.findLocal(songs: songs)?.chart.id == fallback.findLocal(songs: songs)?.chart.id
-        let base = nativeEvidence.isSufficient && (!automatic || sameChart) ? native : fallback
-        var reviewFields: [OcrRegionKind] = []
-        var reasons: [String] = []
-        let values: [OcrRegionKind: Int?] = [.score: base.score, .far: base.far, .lost: base.lost]
+        let nativeChart = native.findLocal(songs: songs)?.chart
+        let fallbackChart = fallback.findLocal(songs: songs)?.chart
+        let sameChart = nativeChart != nil && nativeChart?.id == fallbackChart?.id
+        let useNative = nativeEvidence.isSufficient && (!automatic || sameChart || fallback.chart == nil)
+        let base = useNative ? native : fallback
+        let other = useNative ? fallback : native
+        let chart = useNative ? nativeChart : fallbackChart
+        func observed(_ field: OcrRegionKind) -> Int? { base.number(for: field) ?? other.number(for: field) }
+        var issues = nativeEvidence.blockingIssues ?? (nativeEvidence.isSufficient ? [] : [.legacy])
+        issues += fallback.evidence?.blockingIssues ?? []
+        if nativeChart == nil || native.score == nil || native.far == nil || native.lost == nil {
+            func options(_ field: OcrRegionKind) -> [Int] {
+                let readings = numbers(field, in: nativeEvidence.candidates).map(\.value)
+                return readings.isEmpty ? fallback.number(for: field).map { [$0] } ?? [] : readings
+            }
+            if solutions(notes: chart?.notes, scores: options(.score), fars: options(.far), losts: options(.lost)).count > 1 {
+                issues.append(.ambiguousNumbers)
+            }
+        }
+        var reviewFields = nativeEvidence.reviewFields.filter { $0 == .title || $0 == .difficulty }
+        if fallback.chart == nil, native.chart != nil, !reviewFields.isEmpty { issues.append(.chartConflict) }
+        if let fallbackClaim = fallback.chart {
+            if fallbackChart == nil || (nativeChart != nil && !sameChart && !nativeEvidence.reviewFields.contains(.title)) ||
+                (fallbackClaim.sequence != nil && fallbackClaim.sequence != fallbackChart?.id) {
+                issues.append(.chartConflict)
+            }
+            if let fallbackChart, fallbackClaim.notes != fallbackChart.notes { issues.append(.notes) }
+            if let fallbackChart, contradictsChart(fallbackChart, title: fallbackClaim.title,
+                candidates: nativeEvidence.candidates, songs: songs) { issues.append(.chartConflict) }
+        }
+        if fallback.verification == "mismatch" { issues.append(.formula) }
+        if !["verified", "repaired", "partial", "mismatch"].contains(fallback.verification) { issues.append(.legacy) }
+        if fallback.verification == "partial", fallback.evidence?.blockingIssues == nil,
+           fallback.score != nil, fallback.far != nil, fallback.lost != nil {
+            issues.append(fallback.message.contains("多组") ? .ambiguousNumbers : .legacy)
+        }
         for field in numericFields {
-            let options = numbers(field, in: nativeEvidence.candidates)
-            let value = values[field] ?? nil
-            let strong = options.filter { $0.confidence >= reliableConfidence }
-            if !strong.contains(where: { $0.value == value }) || strong.contains(where: { $0.value != value }) {
-                reviewFields.append(field)
-            }
-            let fallbackValue: Int?
-            switch field {
-            case .score: fallbackValue = fallback.score
-            case .far: fallbackValue = fallback.far
-            case .lost: fallbackValue = fallback.lost
-            default: fallbackValue = nil
-            }
-            if nativeEvidence.isSufficient, let fallbackValue, fallbackValue != value {
+            let value = observed(field)
+            let strong = numbers(field, in: nativeEvidence.candidates).filter { $0.confidence >= reliableConfidence }
+            let conflicting = strong.contains { $0.value != value && value != nil } ||
+                (useNative && fallback.number(for: field).map { $0 != value } == true)
+            if conflicting { issues.append(.conflicting(field)) }
+            if conflicting || !strong.contains(where: { $0.value == value }) {
                 reviewFields.append(field)
             }
         }
-        let match = base.findLocal(songs: songs)
-        let formula = match.flatMap { base.verifiedScore(localChart: $0.chart) }
-        if formula == nil {
-            reviewFields += numericFields
-            reasons.append("分数、Far、Lost 未能共同确认，请一起校对。")
+        let comparableJudgments = useNative || numericFields.allSatisfy { field in
+            native.number(for: field).map { $0 == observed(field) } ?? true
         }
-        if match == nil || nativeEvidence.reviewFields.contains(.title)
-            || nativeEvidence.reviewFields.contains(.difficulty)
-            || (native.chart != nil && !sameChart) {
-            reviewFields += [.title, .difficulty]
-            reasons.append("曲名或难度候选不一致，请确认谱面。")
+        if comparableJudgments, let chart, let score = observed(.score), let far = observed(.far), let lost = observed(.lost),
+           let judgments = JudgmentRange.from(notes: chart.notes, far: far, lost: lost)?.fromScore(score) {
+            if let pure = other.pure, judgments.pure != pure { issues.append(.pure) }
+            if let shiny = other.shinyPure, judgments.shinyPure != shiny { issues.append(.shinyPure) }
         }
         if let nativeClear = native.cleared, let fallbackClear = fallback.cleared, nativeClear != fallbackClear {
-            reviewFields += numericFields
-            reasons.append("通关状态识别不一致，请在校对页确认通关状态。")
+            issues.append(.clearConflict)
         }
-        if !reviewFields.isEmpty {
-            reasons.append("识别引擎证据不足或候选冲突，请查看标记字段并手动确认。")
-        }
+        let machineChecked = nativeEvidence.isSufficient && chart.flatMap { base.verifiedScore(localChart: $0) } != nil
+        var seen = Set<OcrReviewIssue>()
+        issues = issues.filter { seen.insert($0).inserted }
         let evidence = OcrReviewEvidence(engine: "Apple Vision + Tesseract WASM", regions: nativeEvidence.regions,
-            candidates: nativeEvidence.candidates, reviewFields: reviewFields, reasons: reasons,
-            isSufficient: reviewFields.isEmpty)
+            candidates: nativeEvidence.candidates, reviewFields: reviewFields, reasons: issues.map(\.description),
+            isSufficient: machineChecked, blockingIssues: issues)
         let clear = fallback.cleared ?? native.cleared
-        return OcrReading(chart: base.chart, score: base.score, pure: base.pure, shinyPure: base.shinyPure,
-            far: base.far, lost: base.lost, cleared: clear, verification: evidence.isSufficient ? "verified" : "partial",
-            message: reasons.joined(separator: "\n"),
+        return OcrReading(chart: base.chart ?? other.chart, score: observed(.score), pure: base.pure, shinyPure: base.shinyPure,
+            far: observed(.far), lost: observed(.lost), cleared: clear, verification: evidence.isSufficient ? "verified" : "partial",
             debugLog: OcrDiagnostics.clampLog(native.debugLog + "\n[WASM fallback]\n" + fallback.debugLog), evidence: evidence)
+    }
+
+    private static func solutions(notes: Int?, scores: [Int], fars: [Int], losts: [Int]) -> [(Int, Judgments)] {
+        guard let notes else { return [] }
+        var viable: [(Int, Judgments)] = []
+        for far in fars {
+            for lost in losts {
+                guard let range = JudgmentRange.from(notes: notes, far: far, lost: lost) else { continue }
+                for score in scores {
+                    if let judgments = range.fromScore(score) {
+                        viable.append((score, judgments))
+                        if viable.count == 2 { return viable }
+                    }
+                }
+            }
+        }
+        return viable
+    }
+
+    private static func contradictsChart(_ chart: Chart, title: String, candidates: [OcrTextCandidate], songs: [Song]) -> Bool {
+        let expectedTitle = normalize(title)
+        for candidate in candidates where candidate.confidence >= reliableConfidence {
+            if candidate.field == .difficulty {
+                let words = candidate.text.uppercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+                if Difficulty.allCases.contains(where: { $0 != chart.difficulty &&
+                    (words.contains($0.rawValue) || words.contains($0.label.uppercased())) }) { return true }
+            } else if candidate.field == .title {
+                let other = normalize(candidate.text)
+                if other != expectedTitle, songs.contains(where: { song in
+                    song.charts.contains { normalize($0.variant?.title ?? song.title) == other }
+                }) { return true }
+            }
+        }
+        return false
     }
 
     private static func numbers(_ field: OcrRegionKind, in candidates: [OcrTextCandidate]) -> [NumericCandidate] {
@@ -169,7 +240,7 @@ public enum OcrCandidateFusion {
             }
             return first.confidence > second.confidence
         }
-        return Array(sortedCandidates.prefix(5))
+        return sortedCandidates
     }
 
     private static func chartCandidates(_ candidates: [OcrTextCandidate], songs: [Song])

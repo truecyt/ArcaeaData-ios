@@ -98,12 +98,61 @@ public struct OcrReading: Equatable, Sendable {
 
     public func verifiedScore(localChart: Chart) -> LocalScore? {
         guard evidence?.isSufficient != false, evidence?.reviewFields.isEmpty != false,
+              evidence?.blockingIssues?.isEmpty != false,
               verification == "verified" || verification == "repaired", chart?.notes == localChart.notes,
+              chart?.sequence == nil || chart?.sequence == localChart.id,
               let score, let far, let lost,
               let judgments = JudgmentRange.from(notes: localChart.notes, far: far, lost: lost)?.fromScore(score),
               judgments.pure == pure, judgments.shinyPure == shinyPure else { return nil }
         return LocalScore(value: score, judgments: judgments, cleared: cleared,
                           updatedAt: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    public struct ReviewSummary {
+        public let match: (song: Song, chart: Chart)?
+        public let score: LocalScore?
+        public let issues: [OcrReviewIssue]
+        public let systemVerified: Bool
+    }
+
+    public func reviewSummary(songs: [Song]) -> ReviewSummary {
+        let match = findLocal(songs: songs)
+        let verified = match.flatMap { verifiedScore(localChart: $0.chart) }
+        var issues = evidence?.blockingIssues ?? []
+        var judgments: Judgments?
+        if let match {
+            if chart?.notes != match.chart.notes { issues.append(.notes) }
+            if let sequence = chart?.sequence, sequence != match.chart.id { issues.append(.chartConflict) }
+            if let score, let far, let lost {
+                judgments = JudgmentRange.from(notes: match.chart.notes, far: far, lost: lost)?.fromScore(score)
+                if let judgments {
+                    if let pure, judgments.pure != pure { issues.append(.pure) }
+                    if let shinyPure, judgments.shinyPure != shinyPure { issues.append(.shinyPure) }
+                } else { issues.append(.formula) }
+            }
+        } else if !issues.contains(.chartConflict) { issues.append(.chart) }
+        if score == nil { issues.append(.missing(.score)) }
+        if far == nil { issues.append(.missing(.far)) }
+        if lost == nil { issues.append(.missing(.lost)) }
+        if cleared == nil, !issues.contains(.clearConflict) { issues.append(.clear) }
+        if issues.isEmpty, evidence?.blockingIssues == nil, verified == nil { issues.append(.legacy) }
+        var seen = Set<OcrReviewIssue>()
+        issues = issues.filter { seen.insert($0).inserted }
+        let value: LocalScore?
+        if issues.isEmpty, let score, let judgments, let cleared {
+            value = LocalScore(value: score, judgments: judgments, cleared: cleared,
+                updatedAt: Int64(Date().timeIntervalSince1970 * 1000))
+        } else { value = nil }
+        return ReviewSummary(match: match, score: value, issues: issues, systemVerified: value != nil && verified != nil)
+    }
+
+    func number(for field: OcrRegionKind) -> Int? {
+        switch field {
+        case .score: return score
+        case .far: return far
+        case .lost: return lost
+        default: return nil
+        }
     }
 
     public func toJson() -> [String: Any] {
@@ -136,6 +185,20 @@ public struct OcrReading: Equatable, Sendable {
                 throw ReadError.missingOrInvalidField("evidence")
             }
             evidence = decoded
+        } else if let flags = json["reviewFlags"] as? [String] {
+            let issues = flags.map { flag -> OcrReviewIssue in
+                switch flag {
+                case "ambiguous": return .ambiguousNumbers
+                case "pure": return .pure
+                case "shinyPure", "smallPure": return .shinyPure
+                case "far": return .conflicting(.far)
+                case "lost": return .conflicting(.lost)
+                default: return .legacy
+                }
+            }
+            let checked = ["verified", "repaired"].contains(json["verification"] as? String ?? "")
+            evidence = OcrReviewEvidence(engine: "Tesseract WASM", regions: [:], candidates: [], reviewFields: [],
+                reasons: issues.map(\.description), isSufficient: checked, blockingIssues: issues)
         } else { evidence = nil }
         return try OcrReading(chart: chart, score: number(json["score"]), pure: number(json["pure"]),
                               shinyPure: number(json["shinyPure"]), far: number(json["far"]), lost: number(json["lost"]),

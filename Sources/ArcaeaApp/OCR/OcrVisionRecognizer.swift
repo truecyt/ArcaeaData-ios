@@ -149,11 +149,11 @@ struct OcrVisionRecognizer {
                 logs.append("\(field.rawValue) candidates=\(found.count) \(safeCandidates)")
             }
             try operation.checkCancellation()
-            let cleared = try autoreleasepool { try Self.readClear(image: image, score: regions[.score],
+            let clear = try autoreleasepool { try Self.readClear(image: image, score: regions[.score],
                 operation: operation) }
-            logs.append("elapsed=\(Int(Date().timeIntervalSince(start) * 1000))ms clear=\(cleared.map(String.init) ?? "unknown")")
+            logs.append("elapsed=\(Int(Date().timeIntervalSince(start) * 1000))ms clear=\(clear.value.map(String.init) ?? "unknown")")
             return OcrCandidateFusion.resolve(candidates: candidates, regions: evidenceRegions, songs: snapshot.songs,
-                cleared: cleared, debugLog: OcrDiagnostics.clampLog(logs.joined(separator: "\n")))
+                cleared: clear.value, clearConflict: clear.conflicting, debugLog: OcrDiagnostics.clampLog(logs.joined(separator: "\n")))
         }
     }
 
@@ -252,11 +252,11 @@ struct OcrVisionRecognizer {
         return "rejected:non-numeric(chars=\(text.count))"
     }
 
-    private static func readClear(image: CGImage, score: OcrRegionBox?, operation: OcrVisionOperation<OcrReading>) throws -> Bool? {
-        guard let score else { return nil }
+    private static func readClear(image: CGImage, score: OcrRegionBox?, operation: OcrVisionOperation<OcrReading>) throws -> (value: Bool?, conflicting: Bool) {
+        guard let score else { return (nil, false) }
         let box = OcrRegionBox(x: score.x - score.w * 0.1, y: score.y - score.h * 1.1,
             w: score.w * 1.2, h: score.h * 0.9)
-        guard let crop = boundedCrop(image, box: box) else { return nil }
+        guard let crop = boundedCrop(image, box: box) else { return (nil, false) }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
@@ -267,7 +267,7 @@ struct OcrVisionRecognizer {
             .joined(separator: " ").uppercased()
         let positive = ["TRACK COMPLETE", "FULL RECALL", "PURE MEMORY"].contains { text.contains($0) }
         let negative = ["TRACK LOST", "TRACK FAILED"].contains { text.contains($0) }
-        return positive == negative ? nil : positive
+        return (positive == negative ? nil : positive, positive && negative)
     }
 }
 

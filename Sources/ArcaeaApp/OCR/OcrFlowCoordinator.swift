@@ -56,7 +56,10 @@ final class OcrFlowCoordinator: ObservableObject {
     @Published private(set) var isImporting = false
     @Published private(set) var isRecognizing = false
     @Published private(set) var progress = ""
-    @Published var resultState: OcrReturnState?
+    @Published var resultState: OcrReturnState? {
+        didSet { reviewID = UUID() }
+    }
+    private(set) var reviewID = UUID()
     @Published private(set) var returnState: OcrReturnState?
     @Published private(set) var diagnostics = ""
     @Published var showsOriginal = false
@@ -514,19 +517,24 @@ final class OcrFlowCoordinator: ObservableObject {
             box: box.clamped(), usesNativeRegion: nativeBox != nil)
     }
 
-    func saveVerified(_ reading: OcrReading) {
-        guard let match = matched(reading), let verified = reading.verifiedScore(localChart: match.chart) else {
-            notice = "成绩尚未通过复核，请手动校对后保存。"
+    func confirmSummary(_ reading: OcrReading, reviewID: UUID) {
+        guard isPresented, sessionID != nil, !isBatchBusy, !isRecognizing, !isImporting, !isExporting,
+              self.reviewID == reviewID, resultState == .review(reading: reading) else { return }
+        let summary = reading.reviewSummary(songs: sessionSnapshot.songs)
+        guard let match = summary.match, let score = summary.score else {
+            notice = summary.issues.map(\.description).joined(separator: "\n")
             return
         }
         do {
             if activeBatchItemID != nil {
                 runBatchAction {
-                    try await self.stageBatchScore(chartID: match.chart.id, value: verified, draft: nil)
+                    guard self.reviewID == reviewID else { return }
+                    try await self.stageBatchScore(chartID: match.chart.id, value: score,
+                        draft: .review(reading: reading), expectedReview: reviewID)
                 }
                 return
             }
-            try store.saveScore(chart: match.chart, score: verified.value, judgments: verified.judgments, cleared: verified.cleared, source: .ocr)
+            try store.saveScore(chart: match.chart, score: score.value, judgments: score.judgments, cleared: score.cleared, source: .ocr)
             finish()
         } catch {
             notice = error.localizedDescription
@@ -830,8 +838,9 @@ final class OcrFlowCoordinator: ObservableObject {
         try await waitForBatchWrites()
     }
 
-    func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?) async throws {
+    func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?, expectedReview: UUID? = nil) async throws {
         guard !isStagingBatchItem else { throw OcrBatchStore.Failure.invalidItem }
+        let itemID = activeBatchItemID
         let controlsBusy = !isBatchBusy
         if controlsBusy { isBatchBusy = true }
         persistBatchItem(draft: draft)
@@ -841,7 +850,8 @@ final class OcrFlowCoordinator: ObservableObject {
             if controlsBusy { isBatchBusy = false }
         }
         try await waitForBatchWrites()
-        guard batchEditable, !isExporting, var item = editingBatchItem, item.id == activeBatchItemID else {
+        guard batchEditable, !isExporting, var item = editingBatchItem, item.id == itemID, itemID == activeBatchItemID,
+              expectedReview == nil || reviewID == expectedReview else {
             throw OcrBatchStore.Failure.invalidItem
         }
         item.boxes = boxes

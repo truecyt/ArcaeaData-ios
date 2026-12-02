@@ -51,8 +51,10 @@ struct OcrResultSheets: View {
     }
 
     private func review(_ reading: OcrReading) -> some View {
-        let match = coordinator.matched(reading)
-        let verified = match.flatMap { reading.verifiedScore(localChart: $0.chart) }
+        let summary = reading.reviewSummary(songs: coordinator.sessionSnapshot.songs)
+        let match = summary.match
+        let reviewID = coordinator.reviewID
+        let judgments = summary.score?.judgments
         return NavigationStack {
             List {
                 Section("识别结果") {
@@ -73,31 +75,35 @@ struct OcrResultSheets: View {
                         } else {
                             Text("分数待填写").foregroundStyle(Ink.color(Ink.muted))
                         }
-                        Text("Pure \(number(reading.pure)) · 大 Pure \(number(reading.shinyPure))")
+                        Text("Pure \(number(reading.pure ?? judgments?.pure)) · 大 Pure \(number(reading.shinyPure ?? judgments?.shinyPure))")
                             .font(.subheadline.monospacedDigit())
                         Text("Far \(number(reading.far)) · Lost \(number(reading.lost))")
                             .font(.subheadline.monospacedDigit())
                         Text(ScoreDraft.ClearStatus(reading.cleared).label)
+                        if judgments != nil, reading.pure == nil || reading.shinyPure == nil {
+                            Text("缺少的 Pure 判定已按分数与物量反算。")
+                                .font(.footnote)
+                        }
                     }
                     .listRowBackground(Ink.color(Ink.surface))
                 }
                 Section {
-                    Label(verified != nil ? "已通过本地曲库与分数公式复核" : "请对照原图校对成绩", systemImage: verified != nil ? "checkmark.circle" : "exclamationmark.circle")
-                        .foregroundStyle(Ink.color(verified != nil ? Ink.primary : Ink.dangerText))
-                        .listRowBackground(Ink.color(Ink.surface))
-                    if !reading.message.isEmpty {
-                        Text(reading.message)
-                            .font(.subheadline)
-                            .listRowBackground(Ink.color(Ink.surface))
+                    if summary.score != nil {
+                        Label(summary.systemVerified ? "已通过本地曲库与识别证据复核" : "判定公式吻合，请核对摘要后确认。",
+                              systemImage: summary.systemVerified ? "checkmark.circle" : "person.crop.circle")
+                    } else {
+                        ForEach(summary.issues, id: \.self) { issue in
+                            Label(issue.description, systemImage: "exclamationmark.circle")
+                                .foregroundStyle(Ink.color(Ink.dangerText))
+                        }
                     }
-                    if match == nil {
-                        Text("当前曲库中未能唯一匹配此谱面，请手动选择。")
-                            .font(.subheadline)
-                            .listRowBackground(Ink.color(Ink.surface))
+                    Button("手动校对") {
+                        if let match { coordinator.editScore(song: match.song, chart: match.chart, reading: reading) }
+                        else { choosesChart = true }
                     }
+                    Button("选择其他谱面") { choosesChart = true }
                 }
-                OcrFieldReviewNotice(evidence: reading.evidence,
-                    draft: match.map { ScoreDraft(reading: reading, notes: $0.chart.notes) })
+                .listRowBackground(Ink.color(Ink.surface))
                 Section("对照截图局部") {
                     ForEach([OcrRegionKind.score, .far, .lost], id: \.self) { field in
                         Button {
@@ -110,25 +116,19 @@ struct OcrResultSheets: View {
                     }
                 }
                 .listRowBackground(Ink.color(Ink.surface))
-                Section {
-                    if verified != nil {
-                        Button(coordinator.activeBatchItemID == nil ? "保存成绩" : "确认本张") { coordinator.saveVerified(reading) }
-                    }
-                    Button("手动校对") {
-                        if let match {
-                            coordinator.editScore(song: match.song, chart: match.chart, reading: reading)
-                        } else {
-                            choosesChart = true
-                        }
-                    }
-                    Button("选择其他谱面") { choosesChart = true }
-                }
-                .listRowBackground(Ink.color(Ink.surface))
                 OcrSourceActions(coordinator: coordinator, state: .review(reading: reading))
             }
             .ocrResultAppearance(title: "校对识别结果")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("结束", action: coordinator.finish) }
+                if summary.score != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(coordinator.activeBatchItemID == nil ? "确认并保存" : "确认本张") {
+                            coordinator.confirmSummary(reading, reviewID: reviewID)
+                        }
+                        .disabled(coordinator.isBatchBusy || coordinator.isExporting)
+                    }
+                }
             }
         }
     }
