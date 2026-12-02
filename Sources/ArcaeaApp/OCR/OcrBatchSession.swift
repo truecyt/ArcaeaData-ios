@@ -33,6 +33,9 @@ actor OcrBatchSession {
     }
 
     func save(_ item: OcrBatchItem) throws -> OcrBatch { try batches.saveItem(item) }
+    func select(batchID: UUID, itemID: UUID, selected: Bool, record: ScoreRecord? = nil) throws -> OcrBatch {
+        try batches.select(batchID: batchID, itemID: itemID, selected: selected, record: record)
+    }
     func running(_ value: Bool) throws -> OcrBatch { try batches.setRunning(value) }
     func retry(_ id: UUID) throws -> OcrBatch { try batches.retry(itemID: id) }
     func skip(_ id: UUID) throws -> OcrBatch { try batches.skip(itemID: id) }
@@ -49,18 +52,34 @@ actor OcrBatchSession {
     func confirm(songs: [Song]) throws -> OcrBatch {
         guard let batch = try batches.load() else { throw OcrBatchStore.Failure.noActiveBatch }
         if batch.status == .saved { return batch }
-        if try batches.reconcileReceipt(scoreStore: scores) {
-            return try batches.load()!
+        return try commit(batch.submission ?? batches.freezeConfirmation(), songs: songs)
+    }
+
+    func confirm(batchID: UUID, itemIDs: Set<UUID>, songs: [Song]) throws -> OcrBatch {
+        guard let batch = try batches.load(), batch.id == batchID, !itemIDs.isEmpty else { throw OcrBatchStore.Failure.invalidItem }
+        let requested = batch.items.filter { itemIDs.contains($0.id) }
+        guard requested.count == itemIDs.count else { throw OcrBatchStore.Failure.invalidItem }
+        if requested.allSatisfy({ $0.status == .saved }) { return batch }
+        if let frozen = batch.submission {
+            let frozenIDs = frozen.itemIDs ?? batch.items.filter { $0.status == .confirmed }.map(\.id)
+            guard Set(frozenIDs) == itemIDs else { throw OcrBatchStore.Failure.invalidItem }
+            return try commit(frozen, songs: songs)
         }
-        let submission = try batch.submission ?? batches.freezeConfirmation()
+        return try commit(batches.freezeConfirmation(batchID: batchID, itemIDs: itemIDs), songs: songs)
+    }
+
+    private func commit(_ submission: OcrBatchSubmission, songs: [Song]) throws -> OcrBatch {
+        if try batches.reconcileReceipt(scoreStore: scores), let reconciled = try batches.load() { return reconciled }
         let charts = Dictionary(uniqueKeysWithValues: songs.flatMap(\.charts).map { ($0.id, $0) })
         let candidates = try submission.records.map { record in
             guard let chart = charts[record.chartID] else { throw OcrBatchStore.Failure.invalidItem }
             return BatchScoreCandidate(chart: chart, record: record)
         }
-        _ = try scores.commitBatch(id: submission.batchID, contentFingerprint: submission.contentFingerprint,
+        _ = try scores.commitBatch(id: submission.receiptID, contentFingerprint: submission.contentFingerprint,
                                    candidates: candidates)
-        _ = try batches.reconcileReceipt(scoreStore: scores)
-        return try batches.load()!
+        guard try batches.reconcileReceipt(scoreStore: scores), let result = try batches.load() else {
+            throw OcrBatchStore.Failure.receiptMismatch
+        }
+        return result
     }
 }

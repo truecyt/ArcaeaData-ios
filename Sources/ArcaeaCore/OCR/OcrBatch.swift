@@ -63,8 +63,12 @@ public struct OcrBatchItem: Codable, Equatable, Sendable, Identifiable {
 
 public struct OcrBatchSubmission: Codable, Equatable, Sendable {
     public let batchID: UUID
+    public let submissionID: UUID?
+    public let itemIDs: [UUID]?
     public let records: [ScoreRecord]
     public let contentFingerprint: String
+
+    public var receiptID: UUID { submissionID ?? batchID }
 }
 
 public struct OcrBatch: Codable, Equatable, Sendable, Identifiable {

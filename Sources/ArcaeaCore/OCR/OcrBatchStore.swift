@@ -58,11 +58,12 @@ public final class OcrBatchStore {
         var batch = try JSONDecoder().decode(OcrBatch.self, from: bytes)
         try validate(batch)
         if batch.status == .paused || batch.status == .running {
-            for index in batch.items.indices where batch.items[index].duplicateOf == nil {
+            for index in batch.items.indices where batch.items[index].duplicateOf == nil && batch.items[index].status != .saved {
                 let item = batch.items[index]
                 let filesValid = try imageFilesValid(item, batchID: batch.id)
                 if !filesValid {
                     batch.items[index].status = .failed
+                    batch.items[index].confirmedRecord = nil
                     batch.items[index].error = "本机图片缺失或已损坏，请重新选择原图或跳过。"
                 } else if item.status == .processing {
                     batch.items[index].status = item.draft != nil || item.reading != nil ? .review : .ready
@@ -159,7 +160,7 @@ public final class OcrBatchStore {
         var batch = try editable()
         guard let index = batch.items.firstIndex(where: { $0.id == item.id }) else { throw Failure.invalidItem }
         let previous = batch.items[index]
-        guard item.imagePath == previous.imagePath, item.sourcePath == previous.sourcePath,
+        guard previous.status != .saved, item.imagePath == previous.imagePath, item.sourcePath == previous.sourcePath,
               item.sourceDigest == previous.sourceDigest, item.imageDigest == previous.imageDigest,
               item.fileName == previous.fileName, item.sourceByteCount == previous.sourceByteCount,
               item.byteCount == previous.byteCount, item.pixelWidth == previous.pixelWidth,
@@ -171,7 +172,31 @@ public final class OcrBatchStore {
         batch.items[index] = item
         batch.items[index].diagnostics = OcrDiagnostics.clampLog(item.diagnostics)
         batch.items[index].boxes = item.boxes.mapValues { $0.clamped() }
+        let edited = item.draftJSON != previous.draftJSON || item.readingJSON != previous.readingJSON ||
+            batch.items[index].boxes != previous.boxes
+        if previous.status == .confirmed && item.status == .confirmed && edited && item.confirmedRecord == previous.confirmedRecord {
+            batch.items[index].status = .review
+            batch.items[index].confirmedRecord = nil
+        } else if item.status != .confirmed && (item.status != .review || edited || item.confirmedRecord != previous.confirmedRecord) {
+            batch.items[index].confirmedRecord = nil
+        }
         batch.updatedAt = now
+        if item.status == .skipped { return try persistAfterDiscard(batch) }
+        try persist(batch)
+        return batch
+    }
+
+    @discardableResult
+    public func select(batchID: UUID, itemID: UUID, selected: Bool, record: ScoreRecord? = nil) throws -> OcrBatch {
+        var batch = try editable()
+        guard batch.id == batchID, let index = batch.items.firstIndex(where: { $0.id == itemID }),
+              batch.items[index].status == .confirmed || batch.items[index].status == .review else { throw Failure.invalidItem }
+        if selected {
+            guard let accepted = record ?? batch.items[index].confirmedRecord, accepted.isValid else { throw Failure.invalidItem }
+            batch.items[index].confirmedRecord = accepted
+        }
+        batch.items[index].status = selected ? .confirmed : .review
+        batch.updatedAt = Date()
         try persist(batch)
         return batch
     }
@@ -194,7 +219,7 @@ public final class OcrBatchStore {
     public func retry(itemID: UUID) throws -> OcrBatch {
         var batch = try editable()
         guard let index = batch.items.firstIndex(where: { $0.id == itemID }), batch.items[index].duplicateOf == nil,
-              batch.items[index].status != .processing else { throw Failure.invalidItem }
+              batch.items[index].status != .processing, batch.items[index].status != .saved else { throw Failure.invalidItem }
         guard try imageFilesValid(batch.items[index], batchID: batch.id) else { throw Failure.invalidItem }
         batch.items[index].status = .ready
         batch.items[index].error = nil
@@ -207,12 +232,13 @@ public final class OcrBatchStore {
     @discardableResult
     public func skip(itemID: UUID) throws -> OcrBatch {
         var batch = try editable()
-        guard let index = batch.items.firstIndex(where: { $0.id == itemID }) else { throw Failure.invalidItem }
+        guard let index = batch.items.firstIndex(where: { $0.id == itemID }), batch.items[index].status != .saved else {
+            throw Failure.invalidItem
+        }
         batch.items[index].status = .skipped
         batch.items[index].confirmedRecord = nil
         batch.updatedAt = Date()
-        try persist(batch)
-        return batch
+        return try persistAfterDiscard(batch)
     }
 
     public func imageURL(itemID: UUID) throws -> URL {
@@ -225,13 +251,22 @@ public final class OcrBatchStore {
     @discardableResult
     public func remove(itemID: UUID) throws -> OcrBatch {
         var batch = try editable()
-        guard let item = batch.items.first(where: { $0.id == itemID }), item.status != .processing else {
+        guard let item = batch.items.first(where: { $0.id == itemID }), item.status != .processing, item.status != .saved else {
             throw Failure.invalidItem
         }
         batch.items.removeAll { $0.id == itemID || $0.duplicateOf == itemID }
         batch.updatedAt = Date()
+        return try persistAfterDiscard(batch)
+    }
+
+    private func persistAfterDiscard(_ updated: OcrBatch) throws -> OcrBatch {
+        var batch = updated
+        if batch.items.contains(where: { $0.status == .saved }) && batch.items.allSatisfy({ $0.status == .saved || $0.status == .skipped }) {
+            batch.status = .saved
+        }
         try persist(batch)
-        try removeUnreferencedFiles(batch)
+        if batch.status == .saved { try removeImages(batchID: batch.id) }
+        else { try removeUnreferencedFiles(batch) }
         return batch
     }
 
@@ -248,7 +283,7 @@ public final class OcrBatchStore {
         try autoreleasepool {
             var batch = try editable()
             guard let index = batch.items.firstIndex(where: { $0.id == itemID }),
-                  batch.items[index].duplicateOf == nil, batch.items[index].status != .processing,
+                  batch.items[index].duplicateOf == nil, batch.items[index].status != .processing, batch.items[index].status != .saved,
                   data.count <= limits.maxImageBytes, Self.digest(data) == batch.items[index].sourceDigest else {
                 throw Failure.invalidItem
             }
@@ -301,10 +336,30 @@ public final class OcrBatchStore {
     }
 
     public func freezeConfirmation() throws -> OcrBatchSubmission {
-        var batch = try editable()
-        guard batch.items.allSatisfy({ $0.status == .confirmed || $0.status == .skipped }) else { throw Failure.invalidItem }
-        let records = batch.items.filter { $0.status == .confirmed }.compactMap(\.confirmedRecord)
-        let submission = try OcrBatchSubmission(batchID: batch.id, records: records,
+        let batch = try editable()
+        guard batch.items.allSatisfy({ $0.status == .confirmed || $0.status == .skipped || $0.status == .saved }) else {
+            throw Failure.invalidItem
+        }
+        let items = batch.items.filter { $0.status == .confirmed }
+        return try freeze(batch, items: items, legacyReceipt: !batch.items.contains { $0.status == .saved })
+    }
+
+    public func freezeConfirmation(batchID: UUID, itemIDs: Set<UUID>) throws -> OcrBatchSubmission {
+        let batch = try editable()
+        let items = batch.items.filter { itemIDs.contains($0.id) }
+        guard batch.id == batchID, !itemIDs.isEmpty, items.count == itemIDs.count,
+              items.allSatisfy({ $0.status == .confirmed }), !batch.items.contains(where: { $0.status == .processing }) else {
+            throw Failure.invalidItem
+        }
+        return try freeze(batch, items: items, legacyReceipt: false)
+    }
+
+    private func freeze(_ currentBatch: OcrBatch, items: [OcrBatchItem], legacyReceipt: Bool) throws -> OcrBatchSubmission {
+        var batch = currentBatch
+        let records = items.compactMap(\.confirmedRecord)
+        guard records.count == items.count else { throw Failure.invalidItem }
+        let submission = try OcrBatchSubmission(batchID: batch.id, submissionID: legacyReceipt ? nil : UUID(),
+                                               itemIDs: legacyReceipt ? nil : items.map(\.id), records: records,
                                                contentFingerprint: ScoreStore.batchFingerprint(records: records))
         batch.submission = submission
         batch.status = .submitting
@@ -316,32 +371,40 @@ public final class OcrBatchStore {
     @discardableResult
     public func reconcileReceipt(scoreStore: ScoreStore) throws -> Bool {
         guard var batch = try load() else { return false }
-        guard let receipt = try scoreStore.batchReceipt(id: batch.id) else { return false }
+        guard let receipt = try scoreStore.batchReceipt(id: batch.submission?.receiptID ?? batch.id) else { return false }
         guard let submission = batch.submission, receipt.contentFingerprint == submission.contentFingerprint else {
             throw Failure.receiptMismatch
         }
-        batch.status = .saved
-        for index in batch.items.indices where batch.items[index].status == .confirmed {
+        if batch.status == .saved {
+            try removeImages(batchID: batch.id)
+            return true
+        }
+        let ids = submission.itemIDs.map { Set($0) }
+        for index in batch.items.indices where batch.items[index].status == .confirmed && (ids?.contains(batch.items[index].id) ?? true) {
             batch.items[index].status = .saved
         }
+        let finished = batch.items.allSatisfy { $0.status == .saved || $0.status == .skipped }
+        batch.status = finished ? .saved : .paused
+        if !finished { batch.submission = nil }
         batch.updatedAt = Date()
         try persist(batch)
-        try removeImages(batchID: batch.id)
+        if finished { try removeImages(batchID: batch.id) }
         return true
     }
 
     @discardableResult
     public func resumeReview(scoreStore: ScoreStore) throws -> OcrBatch {
-        guard var batch = try load(), batch.status == .submitting else { throw Failure.frozen }
-        guard try scoreStore.batchReceipt(id: batch.id) == nil else {
+        guard var batch = try load(), batch.status == .submitting, let submission = batch.submission else { throw Failure.frozen }
+        guard try scoreStore.batchReceipt(id: submission.receiptID) == nil else {
             _ = try reconcileReceipt(scoreStore: scoreStore)
             throw Failure.frozen
         }
         batch.status = .paused
         batch.submission = nil
-        for index in batch.items.indices where batch.items[index].duplicateOf == nil {
+        for index in batch.items.indices where batch.items[index].duplicateOf == nil && batch.items[index].status != .saved {
             if try !imageFilesValid(batch.items[index], batchID: batch.id) {
                 batch.items[index].status = .failed
+                batch.items[index].confirmedRecord = nil
                 batch.items[index].error = "本机图片缺失或已损坏，请重新选择原图或跳过。"
             }
         }
@@ -395,7 +458,7 @@ public final class OcrBatchStore {
                   (item.readingJSON?.utf8.count ?? 0) <= Self.maximumJSONBytes,
                   (item.draftJSON?.utf8.count ?? 0) <= Self.maximumJSONBytes,
                   item.readingJSON == nil || item.reading != nil, item.draftJSON == nil || item.draft != nil,
-                  item.status != .confirmed || item.confirmedRecord != nil,
+                  (item.status != .confirmed && item.status != .saved) || item.confirmedRecord != nil,
                   item.confirmedRecord?.isValid != false else { throw Failure.invalidManifest }
             _ = try batchFile(item.imagePath, batchID: batch.id)
             _ = try batchFile(item.sourcePath, batchID: batch.id)
@@ -409,14 +472,31 @@ public final class OcrBatchStore {
         }
         guard batch.totalBytes <= limits.maxTotalBytes,
               batch.items.filter({ $0.status == .processing }).count <= 1 else { throw Failure.invalidManifest }
+        if batch.status == .saved, !batch.items.allSatisfy({ $0.status == .saved || $0.status == .skipped }) {
+            throw Failure.invalidManifest
+        }
         if let submission = batch.submission {
-            let confirmed = batch.items.filter { $0.status == .confirmed || $0.status == .saved }.compactMap(\.confirmedRecord)
-            guard batch.status == .submitting || batch.status == .saved,
-                  submission.batchID == batch.id, submission.records == confirmed,
-                  submission.contentFingerprint == (try ScoreStore.batchFingerprint(records: confirmed)) else {
+            guard batch.status == .submitting || batch.status == .saved, submission.batchID == batch.id else {
                 throw Failure.invalidManifest
             }
-        } else if batch.status == .submitting || batch.status == .saved {
+            let status: OcrBatchItemStatus = batch.status == .saved ? .saved : .confirmed
+            let rows: [OcrBatchItem]
+            if let ids = submission.itemIDs {
+                let selected = Set(ids)
+                rows = batch.items.filter { selected.contains($0.id) }
+                guard submission.submissionID != nil, submission.receiptID != batch.id, !ids.isEmpty,
+                      rows.map(\.id) == ids, rows.allSatisfy({ $0.status == status }) else { throw Failure.invalidManifest }
+            } else {
+                guard submission.submissionID == nil, batch.items.allSatisfy({ $0.status == status || $0.status == .skipped }) else {
+                    throw Failure.invalidManifest
+                }
+                rows = batch.items.filter { $0.status == status }
+            }
+            guard rows.count == submission.records.count, rows.compactMap(\.confirmedRecord) == submission.records,
+                  submission.contentFingerprint == (try ScoreStore.batchFingerprint(records: submission.records)) else {
+                throw Failure.invalidManifest
+            }
+        } else if batch.status == .submitting || (batch.status == .saved && !batch.items.contains { $0.status == .saved }) {
             throw Failure.invalidManifest
         }
     }

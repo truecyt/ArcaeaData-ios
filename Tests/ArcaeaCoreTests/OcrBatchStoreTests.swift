@@ -6,6 +6,83 @@ import XCTest
 @testable import ArcaeaCore
 
 final class OcrBatchStoreTests: XCTestCase {
+    func testSelectedRowsCommitInImportOrderAndDeselectKeepsDraftForSecondSave() throws {
+        let root = try directory()
+        let batchRoot = root.appendingPathComponent("batch")
+        let store = try OcrBatchStore(root: batchRoot)
+        let batchID = try store.create().id
+        let chart = Chart(id: 1, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 100, version: "1", variant: nil)
+        let database = try ScoreStore(databaseURL: root.appendingPathComponent("scores.db"))
+        var rows: [OcrBatchItem] = []
+        for (index, score) in [9_100_000, 9_200_000, 9_800_000].enumerated() {
+            var row = try XCTUnwrap(store.append(data: image(seed: CGFloat(index) / 3), suggestedName: "\(index).jpg").items.last)
+            row.status = .review
+            row.draft = .options
+            try store.saveItem(row)
+            let record = ScoreRecord(chartID: chart.id, score: score, updatedAt: Int64(index + 1), cleared: true)
+            rows.append(try XCTUnwrap(store.select(batchID: batchID, itemID: row.id, selected: true, record: record).items.last))
+        }
+        let held = rows[1]
+        let deselected = try store.select(batchID: batchID, itemID: held.id, selected: false)
+        XCTAssertEqual(deselected.items[1].confirmedRecord, held.confirmedRecord)
+        XCTAssertEqual(deselected.items[1].draft, held.draft)
+        XCTAssertThrowsError(try store.freezeConfirmation(batchID: UUID(), itemIDs: [rows[0].id]))
+        XCTAssertThrowsError(try store.freezeConfirmation(batchID: batchID, itemIDs: [held.id]))
+        XCTAssertThrowsError(try store.freezeConfirmation(batchID: batchID, itemIDs: []))
+
+        let first = try store.freezeConfirmation(batchID: batchID, itemIDs: [rows[2].id, rows[0].id])
+        XCTAssertEqual(first.itemIDs, [rows[0].id, rows[2].id])
+        XCTAssertEqual(first.records, [rows[0], rows[2]].compactMap(\.confirmedRecord))
+        XCTAssertNotEqual(first.receiptID, batchID)
+        _ = try database.commitBatch(id: first.receiptID, contentFingerprint: first.contentFingerprint,
+            candidates: first.records.map { BatchScoreCandidate(chart: chart, record: $0) })
+        let reopened = try OcrBatchStore(root: batchRoot)
+        XCTAssertTrue(try reopened.reconcileReceipt(scoreStore: database))
+        XCTAssertEqual(try reopened.load()?.items.map(\.status), [.saved, .review, .saved])
+        XCTAssertEqual(try reopened.load()?.items[1].draft, held.draft)
+        XCTAssertThrowsError(try reopened.saveItem(rows[0]))
+        XCTAssertThrowsError(try reopened.retry(itemID: rows[0].id))
+        XCTAssertThrowsError(try reopened.restoreImage(itemID: rows[0].id, data: image(seed: 0)))
+        XCTAssertThrowsError(try reopened.skip(itemID: rows[0].id))
+        XCTAssertFalse(try reopened.reconcileReceipt(scoreStore: database))
+        try reopened.select(batchID: batchID, itemID: held.id, selected: true)
+        let second = try reopened.freezeConfirmation(batchID: batchID, itemIDs: [held.id])
+        XCTAssertNotEqual(second.receiptID, first.receiptID)
+        _ = try database.commitBatch(id: second.receiptID, contentFingerprint: second.contentFingerprint,
+            candidates: second.records.map { BatchScoreCandidate(chart: chart, record: $0) })
+        XCTAssertTrue(try reopened.reconcileReceipt(scoreStore: database))
+        XCTAssertEqual(try database.allScores()[chart.id]?.value, 9_800_000)
+        XCTAssertEqual(try database.history().count, 1)
+        XCTAssertEqual(try reopened.load()?.status, .saved)
+    }
+
+    func testPartialReceiptSurvivesUndoAndLastPendingRemovalClosesBatch() throws {
+        let root = try directory()
+        let batchRoot = root.appendingPathComponent("batch")
+        let store = try OcrBatchStore(root: batchRoot)
+        let batchID = try store.create().id
+        let chart = Chart(id: 1, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 100, version: "1", variant: nil)
+        let database = try ScoreStore(databaseURL: root.appendingPathComponent("scores.db"))
+        var staged = try store.append(data: image(), suggestedName: "first.jpg").items[0]
+        try store.append(data: image(), suggestedName: "copy.jpg")
+        let pending = try store.append(data: image(seed: 0.7), suggestedName: "pending.jpg").items[2]
+        staged.status = .confirmed
+        staged.confirmedRecord = ScoreRecord(chartID: chart.id, score: 9_000_000, updatedAt: 42)
+        try store.saveItem(staged)
+        let frozen = try store.freezeConfirmation(batchID: batchID, itemIDs: [staged.id])
+        let write = try database.commitBatch(id: frozen.receiptID, contentFingerprint: frozen.contentFingerprint,
+            candidates: frozen.records.map { BatchScoreCandidate(chart: chart, record: $0) })
+        try database.restore(database.previewRestore(historyID: XCTUnwrap(write.receipt.historyID)))
+        let reopened = try OcrBatchStore(root: batchRoot)
+        XCTAssertTrue(try reopened.reconcileReceipt(scoreStore: database))
+        XCTAssertEqual(try reopened.load()?.items.map(\.status), [.saved, .skipped, .ready])
+        XCTAssertThrowsError(try reopened.freezeConfirmation(batchID: batchID, itemIDs: [staged.id]))
+        XCTAssertTrue(try database.allScores().isEmpty)
+        XCTAssertEqual(try reopened.remove(itemID: pending.id).status, .saved)
+        XCTAssertEqual(try OcrBatchStore(root: batchRoot).load()?.status, .saved)
+        XCTAssertNotEqual(try reopened.create().id, batchID)
+    }
+
     func testRemoveMissingOriginalAlsoRemovesDuplicateReferencesAndPreservesOtherDrafts() throws {
         let root = try directory()
         let store = try OcrBatchStore(root: root)
@@ -210,6 +287,11 @@ final class OcrBatchStoreTests: XCTestCase {
         let submission = try store.freezeConfirmation()
         let database = try ScoreStore(databaseURL: root.appendingPathComponent("scores.db"))
         let chart = Chart(id: 1, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 100, version: "1", variant: nil)
+        let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: batchRoot.appendingPathComponent("active.json"))) as? [String: Any]
+        let oldSubmission = try XCTUnwrap(manifest?["submission"] as? [String: Any])
+        XCTAssertNil(oldSubmission["itemIDs"])
+        XCTAssertNil(oldSubmission["submissionID"])
+        XCTAssertEqual(submission.receiptID, submission.batchID)
         let result = try database.commitBatch(
             id: submission.batchID, contentFingerprint: submission.contentFingerprint,
             candidates: submission.records.map { BatchScoreCandidate(chart: chart, record: $0) }
