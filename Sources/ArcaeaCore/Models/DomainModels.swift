@@ -200,9 +200,12 @@ public struct ScorePlay: Codable, Equatable, Sendable {
                 return shinyPure.map { $0 == judgments.shinyPure } != false
             }
             if let pure {
-                let (minimumNotes, overflow) = pure.addingReportingOverflow(1)
-                guard !overflow, let range = JudgmentRange.from(notes: minimumNotes, far: 1, lost: 0) else { return false }
-                return score <= range.scores.lowerBound + (shinyPure ?? pure)
+                let (weightedPure, overflow) = pure.multipliedReportingOverflow(by: 5_000_000)
+                guard !overflow else { return false }
+                let maximumBase = score - (shinyPure ?? 0)
+                let firstNotes = max(pure + 1, weightedPure / (maximumBase - 5_000_000 + 1) + 1)
+                guard let judgments = JudgmentRange.from(notes: firstNotes, far: firstNotes - pure, lost: 0)?.fromScore(score) else { return false }
+                return shinyPure.map { $0 == judgments.shinyPure } != false
             }
             return true
         case .unknown, .clear: return true

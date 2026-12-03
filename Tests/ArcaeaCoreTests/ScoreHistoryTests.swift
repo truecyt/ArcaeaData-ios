@@ -286,6 +286,8 @@ final class ScoreHistoryTests: XCTestCase {
             ["score": 9_970_950, "clearType": "fullRecall", "far": 0],
             ["score": 10_000_001, "clearType": "fullRecall", "shinyPure": 1],
             ["score": 9_970_950, "clearType": "fullRecall", "pure": 994, "shinyPure": 951, "far": 6],
+            ["score": 9_970_951, "clearType": "fullRecall", "pure": 994, "shinyPure": 950, "lost": 0],
+            ["score": 9_970_995, "clearType": "fullRecall", "pure": 994, "lost": 0],
             ["score": 9_970_950, "clearType": "trackLost", "lost": 0],
         ]
         for play in invalidPlays {
@@ -304,6 +306,16 @@ final class ScoreHistoryTests: XCTestCase {
         XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
         XCTAssertThrowsError(try store.decodeBackup(Data(repeating: 32, count: ScoreBackup.maximumBytes + 1)))
         XCTAssertTrue(try store.history().isEmpty)
+        let validScores: [(Int, Int?)] = [(9_970_950, 950), (9_975_924, 950), (9_970_951, nil)]
+        for (score, shiny) in validScores {
+            var play: [String: Any] = ["chartID": 44, "updatedAt": 1, "score": score, "clearType": "fullRecall",
+                                       "cleared": true, "pure": 994, "lost": 0]
+            if let shiny { play["shinyPure"] = shiny }
+            object["scores"] = [play]
+            try store.restoreBackup(store.previewBackupRestore(data: JSONSerialization.data(withJSONObject: object)))
+            let restored = try XCTUnwrap(store.readState().records[44]?.highScore)
+            XCTAssertEqual(restored, ScorePlay(score: score, updatedAt: 1, pure: 994, shinyPure: shiny, lost: 0, clearType: .fullRecall))
+        }
     }
 
     private func save(_ store: ScoreStore, id: Int, score: Int, time: Int64) throws {
