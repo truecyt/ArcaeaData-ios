@@ -1045,9 +1045,12 @@ jobs:
               -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testIndependentWinnersSurviveBothOrdersBackupUndoAndStaleCorrection
               -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testHigherUnknownAndCorrectedSharedWinnerKeepTheirOwnClearBonus
               -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testExplicitClearLabelsRequireReachableScoresAndPreserveMissingJudgments
-              -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testStableFirstCompleteJudgmentsWinTiesAndExistingCompleteJudgmentsStay
+              -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testEqualScoresChooseKnownDetailedHigherClearAndKeepTrueTies
+              -only-testing:ArcaeaDataTests/BatchScoreStorageTests/testHighestScoreStableTieJudgmentsClearAndUnknownRowsSurvive
               -only-testing:ArcaeaDataTests/ScoreStoreTests/testEveryLegacyVersionMigratesWithoutRecreatingVersionFourTables
               -only-testing:ArcaeaDataTests/ScoreHistoryTests/testV3UpgradePreservesRawPartialJudgmentsUnknownIDAndClearStatesAcrossReopen
+              -only-testing:ArcaeaDataTests/ScoreHistoryTests/testSameScoreWithChangedClearOrJudgmentsCreatesHistory
+              -only-testing:ArcaeaDataTests/ScoreHistoryTests/testBackupRejectsInvalidFormatFutureVersionDuplicateIDsAndInvalidValues
               -only-testing:ArcaeaDataTests/OcrBatchStoreTests/testSQLCommitBeforeManifestCompletionReconcilesWithoutCatalogAndSurvivesUndo
               -only-testing:ArcaeaDataTests/OcrBatchReviewFlowTests/testAuxesiaSingleAndBatchKeepIndependentWinnersOnRetry
               -only-testing:ArcaeaDataTests/OcrBatchAppTests/testActorPreservesIndependentReadingsLogsAndEqualScoreJudgmentPolicy
