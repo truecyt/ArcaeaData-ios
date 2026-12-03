@@ -53,7 +53,7 @@ final class ScoreHistoryTests: XCTestCase {
         XCTAssertEqual(try reopened.allScores()[999999]?.value, 10_000_999)
         XCTAssertNil(try reopened.allScores()[999999]?.cleared)
         XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [999])
-        XCTAssertEqual(try database.userVersion, 5)
+        XCTAssertEqual(try database.userVersion, 6)
     }
 
     func testStaleScorePreviewRejectedButIndependentPlanEditSurvivesNormalRestore() throws {
@@ -248,7 +248,7 @@ final class ScoreHistoryTests: XCTestCase {
         let store = try ScoreStore(databaseURL: temporaryURL())
         let original = try store.encodeBackup()
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
-        object["schemaVersion"] = 2
+        object["schemaVersion"] = 3
         XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
         object["schemaVersion"] = 1
         object["format"] = "other"

@@ -9,10 +9,12 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
     public let far: Int?
     public let lost: Int?
     public let cleared: Bool?
+    public let clearType: ClearType?
+    let alternateClear: ScorePlay?
 
     public init(
         chartID: Int, score: Int, updatedAt: Int64, pure: Int? = nil, shinyPure: Int? = nil,
-        far: Int? = nil, lost: Int? = nil, cleared: Bool? = nil
+        far: Int? = nil, lost: Int? = nil, cleared: Bool? = nil, clearType: ClearType? = nil
     ) {
         self.chartID = chartID
         self.score = score
@@ -21,30 +23,49 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
         self.shinyPure = shinyPure
         self.far = far
         self.lost = lost
-        self.cleared = cleared
+        self.cleared = cleared ?? clearType?.cleared
+        self.clearType = clearType
+        alternateClear = nil
     }
 
-    public var localScore: LocalScore {
-        let judgments: Judgments?
-        if let pure, let shinyPure, let far, let lost {
-            judgments = Judgments(pure: pure, shinyPure: shinyPure, far: far, lost: lost)
-        } else {
-            judgments = nil
-        }
-        return LocalScore(value: score, judgments: judgments, cleared: cleared, updatedAt: updatedAt)
+    public init(chartID: Int, play: ScorePlay) {
+        self.init(chartID: chartID, score: play.score, updatedAt: play.updatedAt, pure: play.pure,
+                  shinyPure: play.shinyPure, far: play.far, lost: play.lost, clearType: play.clearType)
+    }
+
+    public init(chartID: Int, highScore: ScorePlay, bestClear: ScorePlay? = nil) {
+        self.chartID = chartID
+        score = highScore.score
+        updatedAt = highScore.updatedAt
+        pure = highScore.pure
+        shinyPure = highScore.shinyPure
+        far = highScore.far
+        lost = highScore.lost
+        cleared = highScore.clearType.cleared
+        clearType = highScore.clearType == ClearType(cleared: cleared) ? nil : highScore.clearType
+        alternateClear = bestClear == highScore ? nil : bestClear
+    }
+
+    public var highScore: ScorePlay {
+        ScorePlay(score: score, updatedAt: updatedAt, pure: pure, shinyPure: shinyPure,
+                  far: far, lost: lost, clearType: clearType ?? ClearType(cleared: cleared))
+    }
+
+    public var bestClear: ScorePlay { alternateClear ?? highScore }
+    public var localScore: LocalScore { highScore.localScore }
+
+    public func adding(_ play: ScorePlay) -> ScoreRecord {
+        let high = play.beatsScore(of: highScore) ? play : highScore
+        let best = play.beatsClear(of: bestClear) ? play : bestClear
+        return ScoreRecord(chartID: chartID, highScore: high, bestClear: best)
     }
 
     var isValid: Bool {
-        guard score >= 0, [pure, shinyPure, far, lost].allSatisfy({ $0.map { $0 >= 0 } ?? true }) else {
-            return false
+        guard highScore.isValid, highScore.clearType.cleared == cleared else { return false }
+        if let alternateClear {
+            return alternateClear.isValid && alternateClear.score <= score && !highScore.beatsClear(of: alternateClear)
         }
-        if let pure, let shinyPure { return shinyPure <= pure }
         return true
-    }
-
-    func hasSameResult(as other: ScoreRecord) -> Bool {
-        chartID == other.chartID && score == other.score && pure == other.pure && shinyPure == other.shinyPure
-            && far == other.far && lost == other.lost && cleared == other.cleared
     }
 }
 
@@ -70,13 +91,13 @@ public struct ScoreBackup: Codable, Equatable, Sendable {
 
     public init(scores: [ScoreRecord], plans: [ChartPlanRecord]) {
         format = Self.formatIdentifier
-        schemaVersion = 1
+        schemaVersion = 2
         self.scores = scores
         self.plans = plans
     }
 
     func validate() throws {
-        guard format == Self.formatIdentifier, schemaVersion == 1,
+        guard format == Self.formatIdentifier, (1...2).contains(schemaVersion),
               scores.count <= Self.maximumRecords, plans.count <= Self.maximumRecords,
               Set(scores.map(\.chartID)).count == scores.count,
               Set(plans.map(\.chartID)).count == plans.count,

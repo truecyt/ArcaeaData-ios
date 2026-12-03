@@ -19,6 +19,7 @@ public final class ScoreStore {
         case stalePracticeContext
         case batchContentMismatch
         case invalidBatch
+        case staleScorePlay
 
         public var errorDescription: String? {
             switch self {
@@ -52,6 +53,8 @@ public final class ScoreStore {
                 return "This batch identifier or fingerprint refers to different confirmed results."
             case .invalidBatch:
                 return "The batch contains invalid or too many confirmed results."
+            case .staleScorePlay:
+                return "这局成绩已更改，请重新打开谱面再校正。"
             }
         }
     }
@@ -178,17 +181,12 @@ public final class ScoreStore {
                 return BatchScoreCommit(receipt: receipt, alreadyCommitted: true, snapshot: try currentSnapshot())
             }
             guard candidates.count <= 20 else { throw StoreError.invalidBatch }
-            for candidate in candidates { try Self.validateBatchCandidate(candidate) }
             let before = try scoreRecords()
             var after = Dictionary(uniqueKeysWithValues: before.map { ($0.chartID, $0) })
             for candidate in candidates {
-                let incoming = candidate.record
-                guard let existing = after[incoming.chartID] else {
-                    after[incoming.chartID] = incoming
-                    continue
-                }
-                if incoming.score > existing.score { after[incoming.chartID] = incoming }
-                else if incoming.score == existing.score { after[incoming.chartID] = Self.mergeEqualScore(existing, incoming) }
+                let incoming = try Self.validatedPlay(candidate.record, chart: candidate.chart)
+                let id = candidate.chart.id
+                after[id] = after[id]?.adding(incoming) ?? ScoreRecord(chartID: id, highScore: incoming)
             }
             let records = after.values.sorted { $0.chartID < $1.chartID }
             let diff = ScoreHistoryDiff(before: before, after: records)
@@ -205,23 +203,45 @@ public final class ScoreStore {
 
     public func save(
         chart: Chart, score: Int, judgments: Judgments?, cleared: Bool?, updatedAt: Int64,
+        clearType: ClearType? = nil,
         source: ScoreHistorySource = .manual, historyTimestamp: Int64 = ScoreStore.currentTimestamp()
     ) throws {
-        let maximum = try Self.maximumScore(chart)
-        guard (0...maximum).contains(score) else { throw StoreError.scoreOutOfRange(maximum: maximum) }
-        if let judgments,
-           JudgmentRange.from(notes: chart.notes, far: judgments.far, lost: judgments.lost)?.fromScore(score) != judgments {
-            throw StoreError.inconsistentJudgments
-        }
-        let record = ScoreRecord(
+        let play = try Self.validatedPlay(ScoreRecord(
             chartID: chart.id, score: score, updatedAt: updatedAt, pure: judgments?.pure,
-            shinyPure: judgments?.shinyPure, far: judgments?.far, lost: judgments?.lost, cleared: cleared
-        )
+            shinyPure: judgments?.shinyPure, far: judgments?.far, lost: judgments?.lost, cleared: cleared,
+            clearType: clearType
+        ), chart: chart)
+        try addValidatedPlay(play, chartID: chart.id, source: source, historyTimestamp: historyTimestamp)
+    }
+
+    public func addPlay(chart: Chart, play: ScorePlay, source: ScoreHistorySource = .manual,
+                        historyTimestamp: Int64 = ScoreStore.currentTimestamp()) throws {
+        let validated = try Self.validatedPlay(ScoreRecord(chartID: chart.id, play: play), chart: chart)
+        try addValidatedPlay(validated, chartID: chart.id, source: source, historyTimestamp: historyTimestamp)
+    }
+
+    private func addValidatedPlay(_ play: ScorePlay, chartID: Int, source: ScoreHistorySource, historyTimestamp: Int64) throws {
         try database.transaction(immediate: true) {
             let before = try scoreRecords()
-            if let old = before.first(where: { $0.chartID == chart.id }), old.hasSameResult(as: record) { return }
-            let after = before.filter { $0.chartID != chart.id } + [record]
+            let record = before.first(where: { $0.chartID == chartID })?.adding(play) ?? ScoreRecord(chartID: chartID, highScore: play)
+            let after = before.filter { $0.chartID != chartID } + [record]
             try replaceScores(before: before, after: after, plans: nil, source: source, timestamp: historyTimestamp)
+        }
+    }
+
+    public func correct(chart: Chart, expected: ScorePlay, replacement: ScorePlay,
+                        historyTimestamp: Int64 = ScoreStore.currentTimestamp()) throws {
+        let candidate = ScoreRecord(chartID: chart.id, play: replacement)
+        let play = try Self.validatedPlay(candidate, chart: chart)
+        try database.transaction(immediate: true) {
+            let before = try scoreRecords()
+            guard let old = before.first(where: { $0.chartID == chart.id }),
+                  old.highScore == expected || old.bestClear == expected else { throw StoreError.staleScorePlay }
+            var record = ScoreRecord(chartID: chart.id, highScore: play)
+            if old.highScore != expected { record = ScoreRecord(chartID: chart.id, highScore: old.highScore).adding(play) }
+            if old.bestClear != expected { record = ScoreRecord(chartID: chart.id, highScore: old.bestClear).adding(play) }
+            try replaceScores(before: before, after: before.filter { $0.chartID != chart.id } + [record],
+                              plans: nil, source: .manual, timestamp: historyTimestamp)
         }
     }
 
@@ -394,7 +414,8 @@ public final class ScoreStore {
     }
 
     private func currentSnapshot() throws -> ScoreStoreSnapshot {
-        ScoreStoreSnapshot(scores: try allScores(), plans: try allPlans(), history: try history())
+        let records = Dictionary(uniqueKeysWithValues: try scoreRecords().map { ($0.chartID, $0) })
+        return ScoreStoreSnapshot(records: records, scores: records.mapValues(\.localScore), plans: try allPlans(), history: try history())
     }
 
     private func practiceState(identity: PracticeSyncIdentity) throws -> (id: String, epoch: Int64, generation: Int64, baseline: PracticeSyncBaseline?) {
@@ -425,34 +446,35 @@ public final class ScoreStore {
         left.targetScore == right.targetScore && left.targetGrade == right.targetGrade && left.targetRating == right.targetRating
     }
 
-    private static func validateBatchCandidate(_ candidate: BatchScoreCandidate) throws {
-        let record = candidate.record
-        guard record.chartID == candidate.chart.id, record.isValid else { throw StoreError.invalidBatch }
-        let maximum = try maximumScore(candidate.chart)
+    private static func validatedPlay(_ record: ScoreRecord, chart: Chart) throws -> ScorePlay {
+        guard record.chartID == chart.id, record.alternateClear == nil else { throw StoreError.invalidBatch }
+        let maximum = try maximumScore(chart)
         guard (0...maximum).contains(record.score) else { throw StoreError.scoreOutOfRange(maximum: maximum) }
-        if let judgments = record.localScore.judgments,
-           JudgmentRange.from(notes: candidate.chart.notes, far: judgments.far, lost: judgments.lost)?.fromScore(record.score) != judgments {
+        guard record.isValid, [record.pure, record.shinyPure, record.far, record.lost].allSatisfy({ ($0 ?? 0) <= chart.notes }) else {
             throw StoreError.inconsistentJudgments
         }
-        guard [record.pure, record.shinyPure, record.far, record.lost].allSatisfy({ ($0 ?? 0) <= candidate.chart.notes }) else {
+        let remaining = chart.notes - (record.far ?? 0) - (record.lost ?? 0)
+        guard (record.pure ?? record.shinyPure ?? 0) <= remaining else { throw StoreError.inconsistentJudgments }
+        if let pure = record.pure, record.far != nil, record.lost != nil, pure != remaining { throw StoreError.inconsistentJudgments }
+        if record.clearType == .pureMemory {
+            guard JudgmentRange.from(notes: chart.notes, far: 0, lost: 0)?.scores.contains(record.score) == true,
+                  record.pure.map({ $0 == chart.notes }) ?? true else { throw StoreError.inconsistentJudgments }
+        }
+        if record.clearType == .fullRecall, let pure = record.pure, let far = record.far, pure != chart.notes - far {
             throw StoreError.inconsistentJudgments
         }
-    }
-
-    private static func mergeEqualScore(_ existing: ScoreRecord, _ incoming: ScoreRecord) -> ScoreRecord {
-        let judgments = existing.localScore.judgments ?? incoming.localScore.judgments
-        let cleared: Bool?
-        if existing.cleared == true || incoming.cleared == true { cleared = true }
-        else if existing.cleared == false || incoming.cleared == false { cleared = false }
-        else { cleared = nil }
-        return ScoreRecord(chartID: existing.chartID, score: existing.score, updatedAt: existing.updatedAt,
-                           pure: judgments?.pure ?? existing.pure, shinyPure: judgments?.shinyPure ?? existing.shinyPure,
-                           far: judgments?.far ?? existing.far, lost: judgments?.lost ?? existing.lost, cleared: cleared)
+        guard let judgments = record.localScore.judgments else { return record.highScore }
+        guard JudgmentRange.from(notes: chart.notes, far: judgments.far, lost: judgments.lost)?.fromScore(record.score) == judgments else {
+            throw StoreError.inconsistentJudgments
+        }
+        guard record.clearType == nil, record.cleared != false, judgments.lost == 0 else { return record.highScore }
+        return ScorePlay(score: record.score, updatedAt: record.updatedAt, pure: judgments.pure, shinyPure: judgments.shinyPure,
+                         far: judgments.far, lost: judgments.lost, clearType: judgments.far == 0 ? .pureMemory : .fullRecall)
     }
 
     private func scoreRecords() throws -> [ScoreRecord] {
         try database.query("""
-            SELECT chart_id, score, updated_at, pure, shiny_pure, far, lost, cleared FROM scores ORDER BY chart_id
+            SELECT chart_id, score, updated_at, pure, shiny_pure, far, lost, cleared, clear_type, alternate_clear FROM scores ORDER BY chart_id
             """) { row in
             guard let chartID = row.int("chart_id"), let score = row.int("score"),
                   let updatedAt = row.int64("updated_at") else { throw StoreError.invalidStoredScore }
@@ -463,9 +485,15 @@ public final class ScoreStore {
             case nil: cleared = nil
             default: throw StoreError.invalidStoredScore
             }
-            let record = ScoreRecord(chartID: chartID, score: score, updatedAt: updatedAt,
-                                     pure: row.int("pure"), shinyPure: row.int("shiny_pure"),
-                                     far: row.int("far"), lost: row.int("lost"), cleared: cleared)
+            let clearType: ClearType
+            if let text = row.string("clear_type") {
+                guard let type = ClearType(rawValue: text), type.cleared == cleared else { throw StoreError.invalidStoredScore }
+                clearType = type
+            } else { clearType = ClearType(cleared: cleared) }
+            let high = ScorePlay(score: score, updatedAt: updatedAt, pure: row.int("pure"), shinyPure: row.int("shiny_pure"),
+                                 far: row.int("far"), lost: row.int("lost"), clearType: clearType)
+            let best = try row.string("alternate_clear").map { try JSONDecoder().decode(ScorePlay.self, from: Data($0.utf8)) }
+            let record = ScoreRecord(chartID: chartID, highScore: high, bestClear: best)
             guard record.isValid else { throw StoreError.invalidStoredScore }
             return record
         }
@@ -547,12 +575,14 @@ public final class ScoreStore {
     }
 
     private func insertScore(_ record: ScoreRecord) throws {
+        let alternate = try record.alternateClear.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         try database.execute("""
-            INSERT INTO scores (chart_id, score, updated_at, pure, shiny_pure, far, lost, cleared)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO scores (chart_id, score, updated_at, pure, shiny_pure, far, lost, cleared, clear_type, alternate_clear)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, bindings: [.integer(Int64(record.chartID)), .integer(Int64(record.score)), .integer(record.updatedAt),
                              Self.binding(record.pure), Self.binding(record.shinyPure), Self.binding(record.far),
-                             Self.binding(record.lost), record.cleared.map { .integer($0 ? 1 : 0) } ?? .null])
+                             Self.binding(record.lost), record.cleared.map { .integer($0 ? 1 : 0) } ?? .null,
+                             record.clearType.map { .text($0.rawValue) } ?? .null, alternate.map { .text($0) } ?? .null])
     }
 
     private func insertPlan(_ record: ChartPlanRecord) throws {

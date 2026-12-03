@@ -115,6 +115,89 @@ public struct Judgments: Equatable, Sendable {
     }
 }
 
+public enum ClearType: String, CaseIterable, Codable, Sendable {
+    case unknown, trackLost, clear, fullRecall, pureMemory
+
+    public init(cleared: Bool?) {
+        switch cleared {
+        case true?: self = .clear
+        case false?: self = .trackLost
+        case nil: self = .unknown
+        }
+    }
+
+    public var cleared: Bool? {
+        switch self {
+        case .unknown: return nil
+        case .trackLost: return false
+        case .clear, .fullRecall, .pureMemory: return true
+        }
+    }
+
+    var priority: Int {
+        switch self {
+        case .unknown: return 0
+        case .trackLost: return 1
+        case .clear: return 2
+        case .fullRecall: return 3
+        case .pureMemory: return 4
+        }
+    }
+}
+
+public struct ScorePlay: Codable, Equatable, Sendable {
+    public let score: Int
+    public let updatedAt: Int64
+    public let pure: Int?
+    public let shinyPure: Int?
+    public let far: Int?
+    public let lost: Int?
+    public let clearType: ClearType
+
+    public init(score: Int, updatedAt: Int64, pure: Int? = nil, shinyPure: Int? = nil,
+                far: Int? = nil, lost: Int? = nil, clearType: ClearType) {
+        self.score = score
+        self.updatedAt = updatedAt
+        self.pure = pure
+        self.shinyPure = shinyPure
+        self.far = far
+        self.lost = lost
+        self.clearType = clearType
+    }
+
+    public var localScore: LocalScore {
+        let judgments: Judgments?
+        if let pure, let shinyPure, let far, let lost {
+            judgments = Judgments(pure: pure, shinyPure: shinyPure, far: far, lost: lost)
+        } else {
+            judgments = nil
+        }
+        return LocalScore(value: score, judgments: judgments, cleared: clearType.cleared, updatedAt: updatedAt)
+    }
+
+    var isValid: Bool {
+        guard score >= 0, [pure, shinyPure, far, lost].allSatisfy({ ($0 ?? 0) >= 0 }) else { return false }
+        if let pure, let shinyPure, shinyPure > pure { return false }
+        if clearType == .pureMemory, let far, far > 0 { return false }
+        if [.pureMemory, .fullRecall].contains(clearType), let lost, lost > 0 { return false }
+        return true
+    }
+
+    private var completeness: Int {
+        [pure, shinyPure, far, lost].compactMap { $0 }.count + (clearType == .unknown ? 0 : 1)
+    }
+
+    func beatsScore(of other: ScorePlay) -> Bool {
+        if score != other.score { return score > other.score }
+        return completeness > other.completeness
+    }
+
+    func beatsClear(of other: ScorePlay) -> Bool {
+        if clearType != other.clearType { return clearType.priority > other.clearType.priority }
+        return beatsScore(of: other)
+    }
+}
+
 public struct LocalScore: Equatable, Sendable {
     public let value: Int
     public let judgments: Judgments?

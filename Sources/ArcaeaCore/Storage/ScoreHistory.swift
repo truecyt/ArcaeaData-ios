@@ -1,6 +1,7 @@
 import Foundation
 
 public struct ScoreStoreSnapshot: Equatable, Sendable {
+    public let records: [Int: ScoreRecord]
     public let scores: [Int: LocalScore]
     public let plans: [Int: ChartPlan]
     public let history: [ScoreHistoryVersion]
@@ -58,7 +59,7 @@ public struct ScoreHistoryDiff: Equatable, Sendable {
         added = after.filter { previous[$0.chartID] == nil }.sorted { $0.chartID < $1.chartID }
         deleted = before.filter { next[$0.chartID] == nil }.sorted { $0.chartID < $1.chartID }
         modified = after.compactMap { record in
-            guard let old = previous[record.chartID], old != record else { return nil }
+            guard let old = previous[record.chartID], old.highScore != record.highScore || old.bestClear != record.bestClear else { return nil }
             return ScoreRecordChange(before: old, after: record)
         }.sorted { $0.chartID < $1.chartID }
     }

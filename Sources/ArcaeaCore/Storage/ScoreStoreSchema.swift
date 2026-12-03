@@ -1,7 +1,7 @@
 import Foundation
 
 enum ScoreStoreSchema {
-    static let version: Int32 = 5
+    static let version: Int32 = 6
 
     static func migrate(_ database: SQLiteDatabase) throws {
         try database.transaction(immediate: true) {
@@ -75,7 +75,13 @@ enum ScoreStoreSchema {
                     """)
                 try database.execute("PRAGMA user_version = 5")
             }
+            if currentVersion < 6 {
+                try database.execute("ALTER TABLE scores ADD COLUMN clear_type TEXT")
+                try database.execute("ALTER TABLE scores ADD COLUMN alternate_clear TEXT")
+                try database.execute("PRAGMA user_version = 6")
+            }
             for (table, expectedColumns) in [
+                ("scores", ["clear_type", "alternate_clear"]),
                 ("chart_plans", ["chart_id", "favorite", "target_score", "target_grade", "target_rating", "updated_at"]),
                 ("score_history", ["id", "created_at", "source", "added", "modified", "deleted", "includes_plans", "snapshot"]),
                 ("local_state", ["id", "database_id", "score_revision", "state_revision", "practice_epoch"]),
