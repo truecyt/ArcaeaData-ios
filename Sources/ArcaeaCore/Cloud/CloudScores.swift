@@ -251,9 +251,13 @@ public struct CloudChartPlays: Equatable, Sendable {
 
 private extension ScorePlay {
     func matches(_ primary: ScorePlay, cleared: Bool?) -> Bool {
-        score == primary.score && (cleared == nil || clearType.cleared == nil || cleared == clearType.cleared)
-            && [(pure, primary.pure), (shinyPure, primary.shinyPure), (far, primary.far), (lost, primary.lost)]
-            .allSatisfy { $0.0 == nil || $0.1 == nil || $0.0 == $0.1 }
+        guard score == primary.score else { return false }
+        if let cleared, let otherClear = clearType.cleared, cleared != otherClear { return false }
+        if let pure, let otherPure = primary.pure, pure != otherPure { return false }
+        if let shinyPure, let otherShiny = primary.shinyPure, shinyPure != otherShiny { return false }
+        if let far, let otherFar = primary.far, far != otherFar { return false }
+        if let lost, let otherLost = primary.lost, lost != otherLost { return false }
+        return true
     }
 
     func cloudOutranks(_ other: ScorePlay) -> Bool {
