@@ -173,6 +173,7 @@ final class CloudScoresAndApiTests: XCTestCase {
         XCTAssertEqual(privateSession.key, key)
         let catalog = try makeCatalog()
         CloudMockURLProtocol.server.install { request in
+            if request.url?.lastPathComponent == "clear-records" { return CloudReply(404) }
             XCTAssertEqual(request.url?.absoluteString, CloudOrigin.production + "/profiles/" + self.profileID + "/b50")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.token)
             XCTAssertEqual(request.httpMethod, "GET")
@@ -184,8 +185,11 @@ final class CloudScoresAndApiTests: XCTestCase {
         XCTAssertEqual(standard.catalogVersion, "server-v2")
         XCTAssertEqual(standard.best.entries.first?.rating, 11.7)
         XCTAssertEqual(standard.best.potential, 0.39)
-        CloudMockURLProtocol.server.install { _ in
-            CloudReply(200, json: ["revision": 0, "catalogVersion": "server-v2", "b50": [
+        XCTAssertNotNil(standard.detailNotice)
+        XCTAssertNil(standard.clearRevision)
+        CloudMockURLProtocol.server.install { request in
+            if request.url?.lastPathComponent == "clear-records" { return CloudReply(405) }
+            return CloudReply(200, json: ["revision": 0, "catalogVersion": "server-v2", "b50": [
                 "entries": [], "potential": NSNull(), "calculated": 0, "unavailable": 0, "unmatched": 0, "estimated": true]])
         }
         let initial = try await api.fetchBest(session: paired, catalog: catalog)
@@ -194,6 +198,7 @@ final class CloudScoresAndApiTests: XCTestCase {
         let snapshot = Data(#"{"schemaVersion":1,"records":[{"chartId":"chart-a","score":9900000},{"chartId":"chart-b","score":10000000}],"overrides":{"chart-a":null,"chart-b":{"score":9500000,"cleared":null}}}"#.utf8)
         let encrypted = try encrypt(snapshot)
         CloudMockURLProtocol.server.install { request in
+            if request.url?.lastPathComponent == "clear-records" { return CloudReply(404) }
             XCTAssertEqual(request.url?.absoluteString, CloudOrigin.production + "/profiles/" + self.profileID + "/scores")
             return CloudReply(200, json: ["mode": "e2ee", "revision": 12, "encrypted": encrypted])
         }
@@ -372,6 +377,120 @@ final class CloudScoresAndApiTests: XCTestCase {
         return CloudApi(sessionConfiguration: configuration)
     }
 
+    private let auxesia = "c-d0ef03466419f6a4"
+    private var high: [String: Any] {
+        ["score": 9_980_950, "pure": 997, "shinyPure": 950, "far": 2, "lost": 1, "clearType": "clear"]
+    }
+    private var recall: [String: Any] {
+        ["score": 9_970_950, "pure": 994, "shinyPure": 950, "far": 6, "lost": 0, "clearType": "fullRecall"]
+    }
+
+    func testStandardClearRecordsKeepIndependentPlaysAndRejectStaleHighScoreEvidence() async throws {
+        let api = makeAPI()
+        let session = try makeSession()
+        let catalog = CloudCatalog(version: "catalog", charts: [auxesia: chart(auxesia, notes: 1_000)])
+        func fetch(primary: [String: Any], supplement: [String: Any], scoreRevision: Int = 12) async throws -> CloudResponse {
+            CloudMockURLProtocol.server.install { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.token)
+                switch request.url?.lastPathComponent {
+                case "b50":
+                    let rating = Potential.playRating(constant: 10, score: 9_980_950, cleared: primary["cleared"] as? Bool)
+                    return CloudReply(200, json: ["revision": 12, "catalogVersion": "catalog", "b50": ["calculated": 1,
+                        "entries": [["chartId": self.auxesia, "score": 9_980_950, "rating": rating, "estimated": false]],
+                        "unavailable": 0, "unmatched": 0, "estimated": true]])
+                case "scores": return CloudReply(200, json: ["revision": scoreRevision, "scores": ["schemaVersion": 1,
+                        "records": [], "overrides": [self.auxesia: primary]]])
+                case "clear-records": return CloudReply(200, json: ["revision": 3, "clearRecords": ["schemaVersion": 1,
+                        "charts": [self.auxesia: ["highScore": supplement, "bestClear": self.recall]]]])
+                default: return CloudReply(500)
+                }
+            }
+            return try await api.fetchBest(session: session, catalog: catalog)
+        }
+        let primary = high.filter { $0.key != "clearType" }.merging(["cleared": true]) { first, _ in first }
+        let read = try await fetch(primary: primary, supplement: high)
+        let detail = try XCTUnwrap(read.plays[auxesia])
+        XCTAssertEqual(read.clearRevision, 3)
+        XCTAssertEqual(read.revision, 12)
+        XCTAssertEqual(detail.highScore, ScorePlay(score: 9_980_950, updatedAt: 0, pure: 997, shinyPure: 950, far: 2, lost: 1, clearType: .clear))
+        XCTAssertEqual(detail.bestClear, ScorePlay(score: 9_970_950, updatedAt: 0, pure: 994, shinyPure: 950, far: 6, lost: 0, clearType: .fullRecall))
+        let enriched = try await fetch(primary: ["score": 9_980_950, "cleared": true, "shinyPure": 950], supplement: high)
+        XCTAssertEqual(enriched.plays[auxesia], detail)
+        let conflict = try await fetch(primary: ["score": 9_980_950, "cleared": true, "pure": 996], supplement: high)
+        XCTAssertEqual(conflict.plays[auxesia]?.highScore.pure, 996)
+        XCTAssertNil(conflict.plays[auxesia]?.highScore.far)
+        let failed = try await fetch(primary: ["score": 9_980_950, "cleared": false], supplement: high)
+        XCTAssertEqual(failed.plays[auxesia]?.highScore.clearType, .trackLost)
+        XCTAssertEqual(failed.plays[auxesia]?.bestClear?.clearType, .fullRecall)
+        let stale = try await fetch(primary: primary, supplement: high, scoreRevision: 13)
+        XCTAssertTrue(stale.plays.isEmpty)
+        XCTAssertNotNil(stale.detailNotice)
+    }
+
+    func testClearRecordAuthorizationAndMalformedResponsesAreNotLegacyFallbacks() async throws {
+        let api = makeAPI(), catalog = try makeCatalog(), session = try makeSession()
+        for status in [401, 403, 200] {
+            CloudMockURLProtocol.server.install { request in
+                switch request.url?.lastPathComponent {
+                case "b50": return CloudReply(200, json: ["revision": 12, "catalogVersion": catalog.version, "b50": [
+                    "entries": [], "calculated": 0, "unavailable": 0, "unmatched": 0, "estimated": true]])
+                case "clear-records": return CloudReply(status, json: ["revision": 1, "clearRecords": ["schemaVersion": 1,
+                    "charts": [self.auxesia: ["bestClear": NSNull()]]]])
+                default: return CloudReply(500)
+                }
+            }
+            do { _ = try await api.fetchBest(session: session, catalog: catalog); XCTFail("Expected invalid resource or access denial") }
+            catch let error as CloudHttpError { XCTAssertEqual(error.status, status) }
+            catch let error as CloudError { XCTAssertEqual(status, 200); XCTAssertEqual(error, .invalidResponse) }
+        }
+    }
+
+    func testEncryptedClearRecordsUseWebsiteVectorIndependentRevisionAndV1Deletion() async throws {
+        let vectorProfile = "0123456789abcdef0123456789abcdef"
+        let vectorKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        let cipher = "PCCleK2Ar3rbJOX42IYWT7nnqxaTEz4OTBTHv2ZLY59lIMuan_ImrkKQTtTusUkMzGMbrzK_xLJs9EVrfcHPldJPpRWhtARbJW2SXta6PsQa6aUHFxEHEY2YvPZak9Xoqop7yoYxvWj7PgSLcUINXckPC8WalVDoKN1t9LfWQizdM3LkjuXncWSOO9Uf4H2_GtaBUEZl0CbpPppVwKnLnfD47HDLxfVHkFPkz--spNjxq6tQ39ID2Ufl4qEEqduhdi_rlmH_-utHI6GDmHvgvdVS2gVVadSIIeToomNyts9zD_bJh1IhH2RrmmTaYghzkqPECOBNpY0Z12JrwTwBYCVNjcSa_A"
+        let payload: [String: Any] = ["v": 1, "alg": "AES-256-GCM", "iv": "AAECAwQFBgcICQoL", "ciphertext": cipher]
+        let api = makeAPI()
+        let catalog = CloudCatalog(version: "catalog", charts: [auxesia: chart(auxesia, notes: 1_000)])
+        func read(primary: [String: Any], recordRows: [[String: Any]] = [], clearRevision: Int = 1, encrypted: Any,
+                  profile: String = "0123456789abcdef0123456789abcdef") async throws -> CloudResponse {
+            let v1 = try encrypt(JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "records": recordRows, "overrides": primary]),
+                                 keyBytes: Data(0..<32))
+            let session = try CloudSession(api: CloudOrigin.production, profileId: profile, token: token, mode: .e2ee, key: vectorKey)
+            CloudMockURLProtocol.server.install { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.lastPathComponent {
+                case "scores": return CloudReply(200, json: ["revision": 12, "mode": "e2ee", "encrypted": v1])
+                case "clear-records": return CloudReply(200, json: ["revision": clearRevision, "mode": "e2ee", "encrypted": encrypted])
+                default: return CloudReply(500)
+                }
+            }
+            return try await api.fetchBest(session: session, catalog: catalog)
+        }
+        let primaries: [[String: Any]] = [[:], [auxesia: ["score": 9_920_000, "cleared": true]]]
+        for primary in primaries {
+            let read = try await read(primary: primary, encrypted: payload)
+            XCTAssertEqual(read.clearRevision, 1)
+            XCTAssertEqual(read.best.entries.first?.score, 9_970_950)
+            XCTAssertEqual(read.plays[auxesia]?.highScore.lost, 0)
+            XCTAssertEqual(read.plays[auxesia]?.bestClear?.far, 6)
+        }
+        let deleted = try await read(primary: [auxesia: NSNull()], encrypted: payload)
+        XCTAssertTrue(deleted.best.entries.isEmpty)
+        let rows = [high, recall].map { $0.filter { $0.key != "clearType" }.merging(["chartId": auxesia]) { first, _ in first } }
+        for records in [rows, Array(rows.reversed())] {
+            let initial = try await read(primary: [:], recordRows: records, clearRevision: 0, encrypted: NSNull())
+            XCTAssertEqual(initial.clearRevision, 0)
+            XCTAssertEqual(initial.plays[auxesia]?.highScore.score, 9_980_950)
+            XCTAssertEqual(initial.plays[auxesia]?.bestClear?.clearType, .fullRecall)
+        }
+        for (profile, revision, blob) in [(profileID, 1, payload as Any), (vectorProfile, 2, payload as Any), (vectorProfile, 1, NSNull() as Any)] {
+            do { _ = try await read(primary: [:], clearRevision: revision, encrypted: blob, profile: profile); XCTFail("Expected invalid clear resource") }
+            catch let error as CloudError { XCTAssertEqual(error, blob is NSNull ? .invalidEncryptedPayload : .decryptionFailed) }
+        }
+    }
+
     func testPracticeUsesSharedGetPutAndExactRevisionWithoutTouchingBest() async throws {
         let api = makeAPI()
         let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .standard, key: nil, role: "sync")
@@ -488,9 +607,9 @@ final class CloudScoresAndApiTests: XCTestCase {
         try CloudCatalog.read(data: Data(#"{"version":"test-v1","songs":[{"title":"Test Song","pack":"Pack","charts":[{"id":"chart-a","difficulty":"FTR","constant":10,"notes":100,"sequence":1},{"id":"chart-b","difficulty":"BYD","constant":10,"notes":null,"sequence":null}]}]}"#.utf8))
     }
 
-    private func encrypt(_ plaintext: Data) throws -> [String: Any] {
+    private func encrypt(_ plaintext: Data, keyBytes: Data = Data(repeating: 0, count: 32)) throws -> [String: Any] {
         let iv = Data(repeating: 1, count: 12)
-        let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: Data(repeating: 0, count: 32)),
+        let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: keyBytes),
                                       nonce: AES.GCM.Nonce(data: iv),
                                       authenticating: Data("truecyt-arcaea-e2ee:v1:scores:r12".utf8))
         return ["v": 1, "alg": "AES-256-GCM", "iv": base64URL(iv), "ciphertext": base64URL(sealed.ciphertext + sealed.tag)]

@@ -11,9 +11,18 @@ public enum CloudCrypto {
     }
 
     public static func decryptPractice(key: String, profileId: String, revision: Int64, payload: PracticeEncryptedPayload) throws -> Data {
+        try open(payload, key: key, aad: practiceAAD(profileId: profileId, revision: revision))
+    }
+
+    static func decryptClearRecords(key: String, profileId: String, revision: Int64, payload: PracticeEncryptedPayload) throws -> Data {
+        guard (1...PracticeSnapshot.maximumRevision).contains(revision) else { throw CloudError.invalidEncryptedPayload }
+        let aad = Data("truecyt-arcaea-e2ee:v1:clear-records:p\(profileId):r\(revision)".utf8)
+        return try open(payload, key: key, aad: aad)
+    }
+
+    private static func open(_ payload: PracticeEncryptedPayload, key: String, aad: Data) throws -> Data {
         guard isValidKey(key) else { throw CloudError.invalidKey }
         guard payload.v == 1, payload.alg == "AES-256-GCM" else { throw CloudError.invalidEncryptedPayload }
-        let aad = try practiceAAD(profileId: profileId, revision: revision)
         let nonce = try decodeBase64URL(payload.iv)
         let sealed = try decodeBase64URL(payload.ciphertext)
         guard nonce.count == 12, sealed.count >= 16 else { throw CloudError.invalidEncryptedPayload }

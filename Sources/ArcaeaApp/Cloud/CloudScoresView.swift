@@ -137,9 +137,30 @@ struct CloudScoresView: View {
                     .cloudListRow()
             }
             ForEach(Array(response.best.entries.enumerated()), id: \.offset) { index, entry in
-                rankingRow(entry, rank: index + 1)
-                    .catalogCard()
-                    .cloudListRow()
+                Group {
+                    if let record = response.plays[entry.chartId] {
+                        DisclosureGroup { playDetails(record) } label: { rankingRow(entry, rank: index + 1) }
+                    } else { rankingRow(entry, rank: index + 1) }
+                }
+                .catalogCard()
+                .cloudListRow()
+            }
+            let otherIDs = Set(response.plays.keys).subtracting(response.best.entries.map(\.chartId)).sorted()
+            if !otherIDs.isEmpty {
+                NavigationLink("其余谱面的单局纪录（\(otherIDs.count)）") {
+                    List(otherIDs, id: \.self) { id in
+                        if let plays = response.plays[id] {
+                            DisclosureGroup {
+                                playDetails(plays)
+                            } label: {
+                                if let chart = cloud.catalog?.charts[id] { Text("\(chart.title) · \(chart.difficulty)") }
+                                else { Text(id) }
+                            }
+                        }
+                    }
+                    .navigationTitle("其余网页纪录")
+                }
+                .cloudListRow()
             }
         } else if !cloud.needsKey && !cloud.requiresPairing && !cloud.isRefreshing {
             Text("尚未读取网页成绩，请点击刷新。")
@@ -157,6 +178,12 @@ struct CloudScoresView: View {
             Text("revision \(response.revision) · catalogVersion \(response.catalogVersion)")
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
+            if let revision = response.clearRevision {
+                Text("通关纪录 revision \(revision)").font(.caption.monospaced())
+            }
+            if let notice = response.detailNotice {
+                Text(notice).font(.subheadline)
+            }
             Text("已计算（calculated）\(response.best.calculated) · 无法计算（unavailable）\(response.best.unavailable) · 未匹配（unmatched）\(response.best.unmatched)")
                 .font(.subheadline)
             if response.best.estimated {
@@ -168,6 +195,18 @@ struct CloudScoresView: View {
                     .font(.subheadline)
             }
         }
+    }
+
+    private func playDetails(_ record: CloudChartPlays) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScorePlayView(title: record.bestClear == record.highScore ? "最高分与最佳通关（同一局）" : "最高分那局", play: record.highScore)
+            if let best = record.bestClear {
+                if best != record.highScore { ScorePlayView(title: "最佳通关那局", play: best) }
+            } else {
+                Text("尚无已知的最佳通关纪录").font(.subheadline)
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     private func rankingRow(_ entry: CloudEntry, rank: Int) -> some View {

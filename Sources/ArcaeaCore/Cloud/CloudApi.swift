@@ -89,28 +89,58 @@ public actor CloudApi {
 
     public func fetchBest(session: CloudSession, catalog: CloudCatalog) async throws -> CloudResponse {
         let path = "/profiles/\(session.profileId)"
+        let unsupported = "网站暂未提供独立通关纪录，当前显示旧版成绩。"
         if session.mode == .standard {
             let data = try await request(api: session.api, endpoint: path + "/b50", token: session.token)
             let response = try decode(StandardResponse.self, data: data)
-            guard response.b50.entries.count <= 50,
+            guard (0...PracticeSnapshot.maximumRevision).contains(response.revision), response.b50.entries.count <= 50,
                   response.b50.calculated >= 0, response.b50.unavailable >= 0, response.b50.unmatched >= 0 else {
                 throw CloudError.invalidResponse
             }
-            return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50)
+            guard let clears = try await fetchClearRecords(path: path, session: session, catalog: catalog) else {
+                return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50, detailNotice: unsupported)
+            }
+            let scoreData = try await request(api: session.api, endpoint: path + "/scores", token: session.token)
+            let scores = try decode(StandardScores.self, data: scoreData)
+            guard (0...PracticeSnapshot.maximumRevision).contains(scores.revision), scores.scores.schemaVersion == 1 else { throw CloudError.invalidResponse }
+            let resolved = CloudScores.resolve(charts: catalog.charts, records: scores.scores.records,
+                                               overrides: scores.scores.overrides, clearRecords: clears.charts)
+            guard response.revision == scores.revision, response.catalogVersion == catalog.version,
+                  response.b50.entries == resolved.best.entries else {
+                return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50,
+                                     detailNotice: "网页排名的成绩、通关纪录或曲库版本与本次明细不一致。请更新曲库或刷新后查看两局。")
+            }
+            return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50,
+                                 clearRevision: clears.revision, plays: resolved.plays)
         }
         guard let key = session.key else { throw CloudError.missingKey }
         let data = try await request(api: session.api, endpoint: path + "/scores", token: session.token)
         let response = try decode(EncryptedResponse.self, data: data)
-        guard response.mode == .e2ee, response.encrypted.v == 1, response.encrypted.alg == "AES-256-GCM" else {
+        guard (1...PracticeSnapshot.maximumRevision).contains(response.revision), response.mode == .e2ee,
+              response.encrypted.v == 1, response.encrypted.alg == "AES-256-GCM" else {
             throw CloudError.invalidEncryptedPayload
         }
         let plaintext = try CloudCrypto.decrypt(key: key, revision: response.revision, iv: response.encrypted.iv,
                                                 ciphertext: response.encrypted.ciphertext)
         let snapshot = try decode(Snapshot.self, data: plaintext)
         guard snapshot.schemaVersion == 1 else { throw CloudError.invalidEncryptedPayload }
+        let clears = try await fetchClearRecords(path: path, session: session, catalog: catalog)
         try Task.checkCancellation()
-        return CloudResponse(revision: response.revision, catalogVersion: catalog.version,
-                             best: CloudScores.calculate(charts: catalog.charts, records: snapshot.records, overrides: snapshot.overrides))
+        let resolved = CloudScores.resolve(charts: catalog.charts, records: snapshot.records,
+                                           overrides: snapshot.overrides, clearRecords: clears?.charts)
+        return CloudResponse(revision: response.revision, catalogVersion: catalog.version, best: resolved.best,
+                             clearRevision: clears?.revision, plays: resolved.plays, detailNotice: clears == nil ? unsupported : nil)
+    }
+
+    private func fetchClearRecords(path: String, session: CloudSession, catalog: CloudCatalog) async throws -> CloudClearSnapshot? {
+        do {
+            let data = try await request(api: session.api, endpoint: path + "/clear-records", token: session.token)
+            return try CloudClearSnapshot.read(data, session: session, catalog: catalog)
+        } catch let error as CloudHttpError where error.status == 404 || error.status == 405 {
+            return nil
+        } catch is DecodingError {
+            throw CloudError.invalidResponse
+        }
     }
 
     private func request(api: String, endpoint: String, token: String? = nil, body: Data? = nil, method: String? = nil) async throws -> Data {
@@ -164,6 +194,11 @@ public actor CloudApi {
         let revision: Int64
         let catalogVersion: String
         let b50: CloudBest
+    }
+
+    private struct StandardScores: Decodable {
+        let revision: Int64
+        let scores: Snapshot
     }
 
     private struct EncryptedResponse: Decodable {

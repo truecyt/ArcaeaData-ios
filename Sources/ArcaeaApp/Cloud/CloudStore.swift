@@ -63,7 +63,11 @@ final class CloudStore: ObservableObject {
     }
 
     func retryRestore() {
+        cancelPending()
         cancelPractice()
+        session = nil
+        response = nil
+        catalog = nil
         didRestore = false
         restore()
         sessionID = UUID()
@@ -143,6 +147,8 @@ final class CloudStore: ObservableObject {
             response = fetched
         } catch {
             guard isCurrent(id), !(error is CancellationError) else { return }
+            response = nil
+            catalog = nil
             errorMessage = error.localizedDescription
             if let httpError = error as? CloudHttpError, httpError.authorizationExpired {
                 requiresPairing = true
@@ -303,7 +309,12 @@ final class CloudStore: ObservableObject {
 
     private func handlePracticeError(_ error: Error) {
         practiceErrorMessage = error.localizedDescription
-        if error as? PracticeSyncError == .authorizationRequired { requiresPairing = true }
+        if error as? PracticeSyncError == .authorizationRequired {
+            requiresPairing = true
+            cancelPending()
+            response = nil
+            catalog = nil
+        }
         if error as? PracticeSyncError == .readonly { practiceWriteDenied = true }
     }
 
