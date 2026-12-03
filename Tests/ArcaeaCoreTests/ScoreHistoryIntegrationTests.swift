@@ -346,6 +346,9 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         impossible.score = "1"
         XCTAssertThrowsError(try ScoreEditorSheet(song: song, chart: chart, record: previous).saveDraft(impossible, to: app))
         XCTAssertEqual(app.records[chart.id]?.highScore, previous)
+        var reachable = draft
+        reachable.score = "9980951"
+        XCTAssertEqual(try reachable.validatedPlay().localScore.judgments, Judgments(pure: 997, shinyPure: 951, far: 2, lost: 1))
         var scoreOnly = ScoreDraft(play: ScorePlay(score: 9_980_950, updatedAt: 55, clearType: .unknown), notes: chart.notes)
         scoreOnly.score = "1"
         XCTAssertEqual(try scoreOnly.validatedPlay().score, 1)
@@ -356,6 +359,23 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         XCTAssertNil(corrected.shinyPure)
         XCTAssertNil(corrected.lost)
         XCTAssertEqual(corrected.clearType, .clear)
+
+        let missingPure = ScoreRecord(chartID: chart.id, score: 9_980_951, updatedAt: 56, shinyPure: 950, far: 2, lost: 1, cleared: true)
+        let oldBackup = try JSONEncoder().encode(ScoreBackup(scores: [missingPure], plans: []))
+        try app.restoreBackup(app.previewBackupRestore(data: oldBackup))
+        let oldPlay = try XCTUnwrap(app.records[chart.id]?.highScore)
+        var backfill = ScoreDraft(play: oldPlay, notes: chart.notes)
+        try backfill.backfillScore()
+        XCTAssertEqual(backfill.score, "9980950")
+        try ScoreEditorSheet(song: song, chart: chart, record: oldPlay).saveDraft(backfill, to: app)
+        let repaired = try XCTUnwrap(app.records[chart.id]?.highScore)
+        XCTAssertEqual(repaired.score, 9_980_950)
+        XCTAssertEqual(repaired.localScore.judgments, Judgments(pure: 997, shinyPure: 950, far: 2, lost: 1))
+        XCTAssertEqual(repaired.clearType, .clear)
+        let inconsistent = ScorePlay(score: 9_980_951, updatedAt: 56, pure: 996, far: 2, lost: 1, clearType: .clear)
+        var conflict = ScoreDraft(play: inconsistent, notes: chart.notes)
+        conflict.score = "9980950"
+        XCTAssertThrowsError(try conflict.validatedPlay())
         XCTAssertEqual(Set(ClearBadge.images.keys), Set([.pureMemory, .fullRecall, .clear, .trackLost]))
         for icon in ClearBadge.images.values { XCTAssertEqual(icon.cgImage?.width, 50) }
     }

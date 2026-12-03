@@ -193,13 +193,22 @@ struct ScoreDraft: Equatable {
     }
 
     func validatedPlay(updatedAt: Int64 = ScoreStore.currentTimestamp()) throws -> ScorePlay {
+        let value: ValidatedScore
         if let originalPartial, far.trimmed == (originalPartial.far.map(String.init) ?? ""),
            lost.trimmed == (originalPartial.lost.map(String.init) ?? ""), shinyPure.trimmed == (originalPartial.shinyPure.map(String.init) ?? "") {
-            guard try scoreValue() == originalPartial.score else { throw ValidationError.partialScoreChange }
-            return ScorePlay(score: originalPartial.score, updatedAt: updatedAt, pure: originalPartial.pure, shinyPure: originalPartial.shinyPure,
-                far: originalPartial.far, lost: originalPartial.lost, clearType: clearStatus.type)
-        }
-        let value = try validatedScore()
+            let score = try scoreValue()
+            if score == originalPartial.score {
+                return ScorePlay(score: score, updatedAt: updatedAt, pure: originalPartial.pure, shinyPure: originalPartial.shinyPure,
+                    far: originalPartial.far, lost: originalPartial.lost, clearType: clearStatus.type)
+            }
+            let nonPure = originalPartial.pure.flatMap { (0...notes).contains($0) ? notes - $0 : nil }
+            guard let far = originalPartial.far ?? nonPure.flatMap({ total in originalPartial.lost.map { total - $0 } }),
+                  let lost = originalPartial.lost ?? nonPure.map({ $0 - far }) else { throw ValidationError.partialScoreChange }
+            guard let judgments = JudgmentRange.from(notes: notes, far: far, lost: lost)?.fromScore(score),
+                  originalPartial.pure.map({ $0 == judgments.pure }) != false,
+                  originalPartial.shinyPure.map({ $0 == judgments.shinyPure }) != false else { throw ValidationError.scoreJudgmentsMismatch }
+            value = ValidatedScore(value: score, judgments: judgments, cleared: clearStatus.value)
+        } else { value = try validatedScore() }
         let judgments = value.judgments
         if originalPartial != nil, judgments == nil { throw ValidationError.incompleteJudgments }
         var type = clearStatus.type
