@@ -130,14 +130,14 @@ struct OcrBatchView: View {
                 .disabled(busy || drafts.hasPending)
             }
             if batch.items.contains(where: { coordinator.batchReview($0).canBulkSelect }) {
-                Button("勾选全部已核验结果") {
+                Button("勾选尚未处理的已核验结果") {
                     coordinator.runBatchAction { try await coordinator.selectVerifiedBatchRows(batchID: batch.id, items: batch.items) }
                 }
                 .buttonStyle(.bordered)
                 .disabled(busy || drafts.hasPending)
             }
             if busy { ProgressView("正在读取或保存…") }
-            Text("保存时同谱面取最高分，并记录一次可撤销历史。其余图片可继续校对。")
+            Text("同谱面取最高分，成绩有变化时记录一次可撤销历史。其余图片可继续校对。")
                 .font(.footnote).foregroundStyle(.secondary)
         } else if batch.status == .submitting {
             Text("上次保存尚待核对。可重试已冻结的选择，或返回校对。")

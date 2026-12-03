@@ -812,31 +812,49 @@ final class OcrFlowCoordinator: ObservableObject {
         let nextResult = returningToOverview ? nil : item.draft ?? item.reading.map { OcrReturnState.review(reading: $0) }
         cancelRecognition()
         releaseBatchImage(keepingResultPresentation: preservingResultPresentation && nextResult != nil)
-        returnsToOverview = returningToOverview
-        batch = try await durableBatchSession().running(true)
-        activeBatchItemID = id
-        editingBatchItem = item
+        let service = try durableBatchSession()
+        if !returningToOverview { try await beginBatchEditor(item, result: nextResult, returningToOverview: false) }
+        let image: OcrImportedImage?
+        if returningToOverview { image = try? await service.image(id) }
+        else { image = try await service.image(id) }
+        let display = await Task.detached(priority: .userInitiated) {
+            image.flatMap { OcrImageNormalizer().decodeDisplayCGImage(from: $0.fileURL) }
+        }.value
+        guard let image, let display else {
+            if returningToOverview {
+                showsBatchList = true
+                let message = "本机图片缺失或无法读取，请在本张操作中重选相同原图。"
+                notice = message
+                if batch?.status == .running {
+                    do { batch = try await service.running(false) }
+                    catch { notice = "\(message)\n批次暂停状态未能保存。\(error.localizedDescription)" }
+                }
+            } else {
+                resultState = item.draft ?? item.reading.map { .review(reading: $0) } ?? .failure(message: "图片缺失，请从批次清单重选原图或移除。")
+            }
+            return
+        }
+        if returningToOverview { try await beginBatchEditor(item, result: nil, returningToOverview: true) }
+        imported = image
+        displayImage = UIImage(cgImage: display)
+        restoreViewport()
         resultState = nextResult
+    }
+
+    private func beginBatchEditor(_ item: OcrBatchItem, result: OcrReturnState?, returningToOverview: Bool) async throws {
+        batch = try await durableBatchSession().running(true)
+        returnsToOverview = returningToOverview
+        activeBatchItemID = item.id
+        editingBatchItem = item
+        resultState = result
         diagnostics = item.diagnostics
         applyingBatchItem = true
         boxes = item.boxes
         applyingBatchItem = false
         if item.status == .confirmed && !returningToOverview {
-            batch = try await durableBatchSession().retry(id)
-            editingBatchItem = batch?.items.first { $0.id == id }
+            batch = try await durableBatchSession().retry(item.id)
+            editingBatchItem = batch?.items.first { $0.id == item.id }
         }
-        let image = try await durableBatchSession().image(id)
-        let display = await Task.detached(priority: .userInitiated) {
-            OcrImageNormalizer().decodeDisplayCGImage(from: image.fileURL)
-        }.value
-        guard let display else {
-            resultState = item.draft ?? item.reading.map { .review(reading: $0) } ?? .failure(message: "图片缺失，请从批次清单重选原图或移除。")
-            return
-        }
-        imported = image
-        displayImage = UIImage(cgImage: display)
-        restoreViewport()
-        resultState = nextResult
     }
 
     private func persistBatchItem(draft: OcrReturnState? = nil, reading: OcrReading? = nil,

@@ -59,7 +59,8 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         let app = try await appStore()
         var calls: [String] = []
         var active = 0
-        let flow = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batch")) { image, _ in
+        let directory = root.appendingPathComponent("batch")
+        var flow = OcrFlowCoordinator(store: app, batchRoot: directory) { image, _ in
             active += 1
             defer { active -= 1 }
             XCTAssertEqual(active, 1)
@@ -101,7 +102,38 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         XCTAssertEqual(flow.batchReview(replaced).kind, .needsCorrection)
         try await flow.selectVerifiedBatchRows(batchID: batchID, items: [replaced])
         XCTAssertFalse(flow.batchReview(try XCTUnwrap(flow.batch?.items[4])).isSelected)
-        try await flow.selectBatchRow(batchID: batchID, item: current[1], selected: true, approveWeak: true)
+        let weak = current[1]
+        let weakURL = try await flow.batchImageURL(batchID: batchID, itemID: weak.id)
+        let weakSource = root.appendingPathComponent("weak-original.png")
+        try FileManager.default.copyItem(at: weakURL.deletingLastPathComponent().appendingPathComponent(weak.sourcePath), to: weakSource)
+        flow.finish()
+        let snapshots = try OcrBatchStore(root: directory)
+        var previousReview = weak
+        previousReview.draft = .review(reading: try XCTUnwrap(weak.reading))
+        try snapshots.saveItem(previousReview)
+        try FileManager.default.removeItem(at: weakURL)
+        flow = OcrFlowCoordinator(store: app, batchRoot: directory)
+        flow.beginImport()
+        try await flow.waitForBatchWrites()
+        let missingImage = try XCTUnwrap(flow.batch?.items[1])
+        XCTAssertEqual(missingImage.status, .failed)
+        try await flow.openBatchItem(weak.id, returningToOverview: true)
+        XCTAssertNil(flow.activeBatchItemID)
+        XCTAssertNil(flow.resultState)
+        XCTAssertNil(flow.displayImage)
+        XCTAssertTrue(flow.showsBatchList)
+        XCTAssertNotNil(flow.notice)
+        XCTAssertEqual(flow.batch?.status, .paused)
+        let retained = try XCTUnwrap(flow.batch?.items[1])
+        XCTAssertEqual(retained.readingJSON, previousReview.readingJSON)
+        XCTAssertEqual(retained.draftJSON, previousReview.draftJSON)
+        XCTAssertFalse(flow.batchReview(retained).isSelected)
+        XCTAssertTrue(try ScoreStore(databaseURL: app.scoresDatabaseURL).allScores().isEmpty)
+        flow.restoreBatchItemID = weak.id
+        try await flow.appendBatchFiles([weakSource])
+        let restoredWeak = try XCTUnwrap(flow.batch?.items[1])
+        XCTAssertEqual(flow.batchReview(restoredWeak).kind, .needsApproval)
+        try await flow.selectBatchRow(batchID: batchID, item: restoredWeak, selected: true, approveWeak: true)
         var draft = flow.batchReview(rows[2]).draft
         let problems: [(String, String, [OcrReviewIssue], [OcrBatchField])] = [
             ("-1", "0", [.invalidCount(.far)], [.far]), ("3", "abc", [.invalidCount(.lost)], [.lost]),
