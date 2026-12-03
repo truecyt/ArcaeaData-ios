@@ -13,6 +13,7 @@ final class AppStore: ObservableObject {
 
     @Published private(set) var snapshot = CatalogSnapshot.empty
     private struct CommittedLocalState {
+        var records: [Int: ScoreRecord] = [:]
         var scores: [Int: LocalScore] = [:]
         var plans: [Int: ChartPlan] = [:]
         var history: [ScoreHistoryVersion] = []
@@ -21,6 +22,7 @@ final class AppStore: ObservableObject {
 
     @Published private var committedLocalState = CommittedLocalState()
     var scores: [Int: LocalScore] { committedLocalState.scores }
+    var records: [Int: ScoreRecord] { committedLocalState.records }
     var plans: [Int: ChartPlan] { committedLocalState.plans }
     var history: [ScoreHistoryVersion] { committedLocalState.history }
     var localBest: LocalBest { committedLocalState.best }
@@ -95,6 +97,13 @@ final class AppStore: ObservableObject {
 
     func deleteScore(chartId: Int) throws {
         try mutateLocalState { try $0.delete(chartId: chartId) }
+    }
+
+    func savePlay(chart: Chart, play: ScorePlay, correcting expected: ScorePlay? = nil, source: ScoreHistorySource = .manual) throws {
+        try mutateLocalState { store in
+            if let expected { try store.correct(chart: chart, expected: expected, replacement: play) }
+            else { try store.addPlay(chart: chart, play: play, source: source) }
+        }
     }
 
     func setFavorite(chart: Chart, favorite: Bool) throws {
@@ -176,7 +185,7 @@ final class AppStore: ObservableObject {
         guard let scoreStore else { throw ScoresUnavailable() }
         let state = try scoreStore.readState()
         committedLocalState = CommittedLocalState(
-            scores: state.scores, plans: state.plans, history: state.history,
+            records: state.records, scores: state.scores, plans: state.plans, history: state.history,
             best: LocalBest.from(songs: snapshot.songs, scores: state.scores)
         )
         scoresState = .ready

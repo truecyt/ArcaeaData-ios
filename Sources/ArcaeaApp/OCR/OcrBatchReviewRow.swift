@@ -70,8 +70,9 @@ struct OcrBatchReviewRow: View {
             if review.kind != .waiting && review.kind != .skipped {
                 let draft = edit.draft
                 let score = Int(draft.score).map(formattedScore) ?? text(draft.score)
-                Text("分数 \(score) · FAR \(text(draft.far)) · LOST \(text(draft.lost)) · \(draft.clearStatus.value == nil ? "通关待填写" : draft.clearStatus.label)")
+                Text("分数 \(score) · FAR \(text(draft.far)) · LOST \(text(draft.lost))")
                     .font(.subheadline.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+                ClearBadge(type: draft.clearStatus == .automatic ? (try? draft.validatedPlay().clearType) ?? .unknown : draft.clearStatus.type)
             }
             if let error = item.error { Text(error).font(.footnote).foregroundStyle(.orange) }
             if drafts.failed(item.id) {

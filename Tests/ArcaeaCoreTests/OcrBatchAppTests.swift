@@ -514,7 +514,7 @@ final class OcrBatchAppTests: XCTestCase {
         let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
         try await coordinator.openBatchItem(XCTUnwrap(coordinator.batch?.items.first?.id))
         try await coordinator.stageBatchScore(chartID: chart.id,
-            value: LocalScore(value: 9_800_000, judgments: nil, cleared: nil, updatedAt: 42), draft: nil)
+            value: ScorePlay(score: 9_800_000, updatedAt: 42, clearType: .unknown), draft: nil)
         let manifest = batchRoot.appendingPathComponent("active.json")
         try FileManager.default.removeItem(at: manifest)
         try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)

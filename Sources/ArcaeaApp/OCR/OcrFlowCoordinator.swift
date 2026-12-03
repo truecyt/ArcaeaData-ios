@@ -543,7 +543,7 @@ final class OcrFlowCoordinator: ObservableObject {
         guard isPresented, sessionID != nil, !isBatchBusy, !isRecognizing, !isImporting, !isExporting,
               self.reviewID == reviewID, resultState == .review(reading: reading) else { return }
         let summary = reading.reviewSummary(songs: sessionSnapshot.songs)
-        guard let match = summary.match, let score = summary.score else {
+        guard let match = summary.match, let score = summary.play else {
             notice = summary.issues.map(\.description).joined(separator: "\n")
             return
         }
@@ -556,7 +556,7 @@ final class OcrFlowCoordinator: ObservableObject {
                 }
                 return
             }
-            try store.saveScore(chart: match.chart, score: score.value, judgments: score.judgments, cleared: score.cleared, source: .ocr)
+            try store.savePlay(chart: match.chart, play: score, source: .ocr)
             finish()
         } catch {
             notice = error.localizedDescription
@@ -892,14 +892,14 @@ final class OcrFlowCoordinator: ObservableObject {
         try await waitForBatchWrites()
     }
 
-    func stageBatchScore(chartID: Int, value: LocalScore, draft: OcrReturnState?, expectedReview: UUID? = nil) async throws {
+    func stageBatchScore(chartID: Int, value: ScorePlay, draft: OcrReturnState?, expectedReview: UUID? = nil) async throws {
         guard !isStagingBatchItem else { throw OcrBatchStore.Failure.invalidItem }
         if editingBatchItem?.regionsRequireReview == true {
             guard case .editScore? = draft else { throw OcrBatchStore.Failure.invalidItem }
         }
         if returnsToOverview || editingBatchItem?.regionsRequireReview == true {
             guard let chart = reviewCharts[chartID] else { throw OcrBatchRowReview.RowError(issue: .chart) }
-            _ = try OcrBatchRowReview.validatedRecord(ScoreDraft(record: value, notes: chart.notes), chart: chart)
+            _ = try OcrBatchRowReview.validatedRecord(ScoreDraft(play: value, notes: chart.notes), chart: chart)
         }
         let itemID = activeBatchItemID
         let controlsBusy = !isBatchBusy
@@ -921,10 +921,7 @@ final class OcrFlowCoordinator: ObservableObject {
         item.status = .confirmed
         item.error = nil
         item.regionsRequireReview = nil
-        item.confirmedRecord = ScoreRecord(chartID: chartID, score: value.value,
-            updatedAt: item.confirmedRecord?.updatedAt ?? value.updatedAt,
-            pure: value.judgments?.pure, shinyPure: value.judgments?.shinyPure,
-            far: value.judgments?.far, lost: value.judgments?.lost, cleared: value.cleared)
+        item.confirmedRecord = ScoreRecord(chartID: chartID, play: value)
         batch = try await durableBatchSession().save(item)
         if returnsToOverview {
             batch = try await durableBatchSession().running(false)
@@ -1209,7 +1206,7 @@ final class OcrFlowCoordinator: ObservableObject {
             result.diagnostics = buildDiagnostics(imported: image, mode: "auto", theme: theme.rawValue, japanese: japanese,
                 elapsedMs: output.elapsedMs, outcome: reading.verification, log: reading.debugLog, console: output.consoleLines, reading: reading)
             result.reading = OcrReading(chart: reading.chart, score: reading.score, pure: reading.pure, shinyPure: reading.shinyPure,
-                far: reading.far, lost: reading.lost, cleared: reading.cleared, verification: reading.verification,
+                far: reading.far, lost: reading.lost, cleared: reading.cleared, clearType: reading.clearType, verification: reading.verification,
                 message: reading.message, evidence: reading.evidence)
             result.draft = nil
             result.status = .review

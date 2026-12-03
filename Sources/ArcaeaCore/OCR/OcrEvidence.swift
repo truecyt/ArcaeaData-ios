@@ -14,8 +14,8 @@ public enum OcrReviewIssue: Hashable, Codable, Sendable {
         case .formula: return "分数、Far、Lost 与谱面物量不满足判定公式，请一起核对。"
         case .pure: return "Pure 与谱面物量、Far、Lost 不一致，请核对判定。"
         case .shinyPure: return "大 Pure 与分数、Far、Lost 不一致，请核对判定。"
-        case .clear: return "未识别出通关状态，请选择已通关或未通关。"
-        case .clearConflict: return "通关状态读数不一致，请对照原图选择。"
+        case .clear: return "未识别出通关状态，请核对结算标签。"
+        case .clearConflict: return "通关标签或对应判定不一致，请对照原图核对通关、Far 和 Lost。"
         case let .missing(field): return "未识别出\(field.label)，请补填。"
         case let .conflicting(field): return "\(field.label) 有冲突的读数，请查看截图局部。"
         case let .invalidCount(field): return "\(field.label) 须为 0 至谱面物量之间的整数。"
@@ -92,7 +92,7 @@ public enum OcrCandidateFusion {
     }
 
     public static func resolve(candidates: [OcrTextCandidate], regions: [OcrRegionKind: OcrRegionBox],
-                               songs: [Song], cleared: Bool?, clearConflict: Bool = false, debugLog: String = "") -> OcrReading {
+                               songs: [Song], cleared: Bool?, clearType: ClearType? = nil, clearConflict: Bool = false, debugLog: String = "") -> OcrReading {
         let bounded = Array(candidates.prefix(60))
         let matches = chartCandidates(bounded, songs: songs)
         let selected = matches.first
@@ -135,7 +135,7 @@ public enum OcrCandidateFusion {
             reviewFields: reviewFields, reasons: reasons, isSufficient: reviewFields.isEmpty, blockingIssues: issues)
         return OcrReading(chart: selected.map { canonical($0.song, $0.chart) }, score: values[.score] ?? nil,
             pure: solution?.1.pure, shinyPure: solution?.1.shinyPure, far: values[.far] ?? nil,
-            lost: values[.lost] ?? nil, cleared: cleared, verification: evidence.isSufficient ? "verified" : "partial",
+            lost: values[.lost] ?? nil, cleared: cleared, clearType: clearType, verification: evidence.isSufficient ? "verified" : "partial",
             message: evidence.reasons.joined(separator: "\n"), debugLog: debugLog, evidence: evidence)
     }
 
@@ -218,6 +218,9 @@ public enum OcrCandidateFusion {
         if let nativeClear = native.cleared, let fallbackClear = fallback.cleared, nativeClear != fallbackClear {
             issues.append(.clearConflict)
         }
+        if let nativeType = native.clearType, let fallbackType = fallback.clearType, nativeType != fallbackType {
+            issues.append(.clearConflict)
+        }
         let machineChecked = nativeEvidence.isSufficient && chart.flatMap { base.verifiedScore(localChart: $0) } != nil
         var seen = Set<OcrReviewIssue>()
         issues = issues.filter { seen.insert($0).inserted }
@@ -226,7 +229,8 @@ public enum OcrCandidateFusion {
             isSufficient: machineChecked, blockingIssues: issues)
         let clear = fallback.cleared ?? native.cleared
         return OcrReading(chart: selectedChart, score: observed(.score), pure: base.pure, shinyPure: base.shinyPure,
-            far: observed(.far), lost: observed(.lost), cleared: clear, verification: evidence.isSufficient ? "verified" : "partial",
+            far: observed(.far), lost: observed(.lost), cleared: clear, clearType: base.clearType ?? other.clearType,
+            verification: evidence.isSufficient ? "verified" : "partial",
             debugLog: OcrDiagnostics.clampLog(native.debugLog + "\n[WASM fallback]\n" + fallback.debugLog), evidence: evidence)
     }
 

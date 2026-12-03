@@ -151,9 +151,9 @@ struct OcrVisionRecognizer {
             try operation.checkCancellation()
             let clear = try autoreleasepool { try Self.readClear(image: image, score: regions[.score],
                 operation: operation) }
-            logs.append("elapsed=\(Int(Date().timeIntervalSince(start) * 1000))ms clear=\(clear.value.map(String.init) ?? "unknown")")
+            logs.append("elapsed=\(Int(Date().timeIntervalSince(start) * 1000))ms clear=\(clear.value?.rawValue ?? "unknown")")
             return OcrCandidateFusion.resolve(candidates: candidates, regions: evidenceRegions, songs: snapshot.songs,
-                cleared: clear.value, clearConflict: clear.conflicting, debugLog: OcrDiagnostics.clampLog(logs.joined(separator: "\n")))
+                cleared: clear.value?.cleared, clearType: clear.value, clearConflict: clear.conflicting, debugLog: OcrDiagnostics.clampLog(logs.joined(separator: "\n")))
         }
     }
 
@@ -252,7 +252,7 @@ struct OcrVisionRecognizer {
         return "rejected:non-numeric(chars=\(text.count))"
     }
 
-    private static func readClear(image: CGImage, score: OcrRegionBox?, operation: OcrVisionOperation<OcrReading>) throws -> (value: Bool?, conflicting: Bool) {
+    private static func readClear(image: CGImage, score: OcrRegionBox?, operation: OcrVisionOperation<OcrReading>) throws -> (value: ClearType?, conflicting: Bool) {
         guard let score else { return (nil, false) }
         let box = OcrRegionBox(x: score.x - score.w * 0.1, y: score.y - score.h * 1.1,
             w: score.w * 1.2, h: score.h * 0.9)
@@ -265,9 +265,10 @@ struct OcrVisionRecognizer {
         let text = (request.results ?? []).prefix(6).compactMap { $0.topCandidates(1).first }
             .filter { $0.confidence >= OcrCandidateFusion.reliableConfidence }.map(\.string)
             .joined(separator: " ").uppercased()
-        let positive = ["TRACK COMPLETE", "FULL RECALL", "PURE MEMORY"].contains { text.contains($0) }
-        let negative = ["TRACK LOST", "TRACK FAILED"].contains { text.contains($0) }
-        return (positive == negative ? nil : positive, positive && negative)
+        let labels: [(ClearType, String)] = [(.pureMemory, #"\bPURE\s*MEMORY\b"#), (.fullRecall, #"\bFULL\s*RECALL\b"#),
+            (.clear, #"\b(?:TRACK\s*COMPLETE|(?:EASY|HARD)\s*CLEAR)\b"#), (.trackLost, #"\bTRACK\s*(?:LOST|FAILED)\b"#)]
+        let matches = labels.filter { text.range(of: $0.1, options: .regularExpression) != nil }
+        return (matches.count == 1 ? matches.first?.0 : nil, matches.count > 1)
     }
 }
 

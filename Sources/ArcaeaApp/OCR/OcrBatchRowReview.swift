@@ -37,14 +37,16 @@ struct OcrBatchRowReview {
         chartID = chart?.id
         let input: ScoreDraft
         if let state, editedID != nil { input = ScoreDraft(returnState: state, notes: chart?.notes ?? 0) }
-        else if let approved { input = ScoreDraft(record: approved.localScore, notes: chart?.notes ?? 0) }
+        else if let approved { input = ScoreDraft(play: approved.highScore, notes: chart?.notes ?? 0) }
         else { input = ScoreDraft(reading: reading, notes: chart?.notes ?? 0) }
         draft = input
 
         let validated = chart.flatMap { try? Self.validatedRecord(input, chart: $0, updatedAt: approved?.updatedAt) }
         let matchesSummary = summary?.match?.chart.id == chart?.id && summary?.score?.value == approved?.score &&
-            summary?.score?.judgments == approved?.localScore.judgments && summary?.score?.cleared == approved?.cleared
-        let validApproval = approved != nil && approved == validated && item.regionsRequireReview != true && (editedID != nil || matchesSummary)
+            summary?.score?.judgments == approved?.localScore.judgments && summary?.score?.cleared == approved?.cleared &&
+            (summary?.play?.clearType == approved?.highScore.clearType || (approved?.clearType == nil && reading?.clearType == nil))
+        let validApproval = approved != nil && approved?.chartID == validated?.chartID && approved?.highScore == validated?.highScore &&
+            item.regionsRequireReview != true && (editedID != nil || matchesSummary)
         record = validated
         isSelected = item.status == .confirmed && validApproval
         var reasons = summary?.issues ?? []
@@ -77,17 +79,16 @@ struct OcrBatchRowReview {
 
     static func validatedRecord(_ draft: ScoreDraft, chart: Chart, updatedAt: Int64? = nil) throws -> ScoreRecord {
         guard draft.notes == chart.notes else { throw RowError(issue: .notes) }
-        guard let cleared = draft.clearStatus.value else { throw RowError(issue: .clear) }
-        let value = try draft.validatedScore()
-        guard let judgments = value.judgments else { throw RowError(issue: .missing(.far)) }
-        return ScoreRecord(chartID: chart.id, score: value.value, updatedAt: updatedAt ?? Int64(Date().timeIntervalSince1970 * 1_000),
-            pure: judgments.pure, shinyPure: judgments.shinyPure, far: judgments.far, lost: judgments.lost, cleared: cleared)
+        let value = try draft.validatedPlay(updatedAt: updatedAt ?? ScoreStore.currentTimestamp())
+        guard value.clearType != .unknown else { throw RowError(issue: .clear) }
+        guard value.localScore.judgments != nil else { throw RowError(issue: .missing(.far)) }
+        return ScoreRecord(chartID: chart.id, play: value)
     }
 
     static func draftIssues(_ draft: ScoreDraft, chart: Chart?) -> [OcrReviewIssue] {
         var issues: [OcrReviewIssue] = []
         if chart == nil { issues.append(.chart) }
-        if draft.clearStatus.value == nil { issues.append(.clear) }
+        if draft.clearStatus == .unknown { issues.append(.clear) }
         for (field, text) in [(OcrRegionKind.score, draft.score), (.far, draft.far), (.lost, draft.lost)] {
             let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if input.isEmpty { issues.append(.missing(field)) }
@@ -102,6 +103,7 @@ struct OcrBatchRowReview {
         catch let error as ScoreDraft.ValidationError {
             switch error {
             case .invalidNotes: issues.append(.notes)
+            case .clearConflict: issues.append(.clearConflict)
             case .shinyScoreMismatch, .invalidShinyPure: issues.append(.shinyPure)
             case .invalidScore, .scoreOutOfRange: issues.append(.conflicting(.score))
             default: issues.append(.formula)

@@ -58,7 +58,7 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         XCTAssertEqual(app.history.first?.source, .manual)
 
         let coordinator = OcrFlowCoordinator(store: app)
-        let correctedEditor = ScoreEditorSheet(song: song, chart: chart, record: manual, initialDraft: draft,
+        let correctedEditor = ScoreEditorSheet(song: song, chart: chart, record: nil, initialDraft: draft,
             ocrActions: coordinator.scoreEditorActions(chartId: chart.id, reading: nil, reviewTitle: nil))
         draft.score = "10000004"
         draft.shinyPure = "4"
@@ -76,13 +76,15 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         draft = ScoreDraft(record: nil, notes: chart.notes)
         draft.score = "9800000"
         try correctedEditor.saveDraft(draft, to: app)
-        XCTAssertEqual(app.scores[chart.id]?.value, 9_800_000)
-        XCTAssertNil(app.scores[chart.id]?.judgments)
-        XCTAssertNil(app.scores[chart.id]?.cleared)
-        XCTAssertEqual(app.history.map(\.source), [.ocr, .ocr, .manual])
-        let beforeUnknown = try app.historyDetail(id: XCTUnwrap(app.history.first?.id))
-        XCTAssertEqual(beforeUnknown.scores.first?.localScore, corrected)
-        try app.restoreHistory(app.previewHistoryRestore(historyID: beforeUnknown.version.id))
+        XCTAssertEqual(app.scores[chart.id], corrected)
+        XCTAssertEqual(app.records[chart.id]?.bestClear.localScore, manual)
+        XCTAssertEqual(app.history.map(\.source), [.ocr, .manual])
+        let expected = try XCTUnwrap(app.records[chart.id]?.highScore)
+        let repair = ScoreEditorSheet(song: song, chart: chart, record: expected)
+        try repair.saveDraft(draft, to: app)
+        XCTAssertEqual(app.scores[chart.id], manual)
+        XCTAssertThrowsError(try repair.saveDraft(draft, to: app))
+        try app.restoreHistory(app.previewHistoryRestore(historyID: XCTUnwrap(app.history.first?.id)))
         XCTAssertEqual(app.scores[chart.id], corrected)
         let reopened = try await makeApp()
         XCTAssertEqual(reopened.scores, app.scores)
@@ -328,13 +330,27 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         try FileManager.default.removeItem(at: file)
     }
 
-    func testHistoryDisplayRetainsRawPartialJudgmentsAndClearState() {
-        let record = ScoreRecord(chartID: 999_999, score: 10_000_100, updatedAt: 55,
-                                 pure: 100, shinyPure: nil, far: 2, lost: nil, cleared: false)
-        XCTAssertNil(record.localScore.judgments)
-        XCTAssertEqual(HistoryRecordPresentation.partialJudgments(record), ["Pure 100", "大 Pure 未记录", "Far 2", "Lost 未记录"])
-        XCTAssertEqual(HistoryRecordPresentation.clearText(record), "未通关")
-        XCTAssertEqual(HistoryRecordPresentation.clearText(ScoreRecord(chartID: 1, score: 0, updatedAt: 0)), "通关状态未知")
+    @MainActor
+    func testCorrectingLegacyPartialPlayPreservesKnownFieldsAndClearIcons() async throws {
+        let app = try await makeApp()
+        let song = try XCTUnwrap(app.snapshot.songs.first { $0.charts.contains { $0.id == 44 } })
+        let chart = try XCTUnwrap(song.charts.first { $0.id == 44 })
+        let partial = ScoreRecord(chartID: chart.id, score: 9_980_950, updatedAt: 55, pure: 997, far: 2)
+        let backup = try JSONEncoder().encode(ScoreBackup(scores: [partial], plans: []))
+        try app.restoreBackup(app.previewBackupRestore(data: backup))
+        let previous = try XCTUnwrap(app.records[chart.id]?.highScore)
+        var draft = ScoreDraft(play: previous, notes: chart.notes)
+        XCTAssertEqual(draft.clearStatus, .unknown)
+        draft.clearStatus = .cleared
+        try ScoreEditorSheet(song: song, chart: chart, record: previous).saveDraft(draft, to: app)
+        let corrected = try XCTUnwrap(app.records[chart.id]?.highScore)
+        XCTAssertEqual(corrected.pure, 997)
+        XCTAssertEqual(corrected.far, 2)
+        XCTAssertNil(corrected.shinyPure)
+        XCTAssertNil(corrected.lost)
+        XCTAssertEqual(corrected.clearType, .clear)
+        XCTAssertEqual(Set(ClearBadge.images.keys), Set([.pureMemory, .fullRecall, .clear, .trackLost]))
+        for icon in ClearBadge.images.values { XCTAssertEqual(icon.cgImage?.width, 50) }
     }
 
     private var databaseURL: URL { root.appendingPathComponent("scores.db") }

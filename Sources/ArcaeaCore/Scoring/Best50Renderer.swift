@@ -155,7 +155,7 @@ private struct Poster {
         text("\(chart.difficulty.rawValue) \(chart.level)", labelX, y + 85, 19, chart.difficulty.tintHex, font: .bold)
         let values = String(format: "%.1f → %.4f", locale: Locale(identifier: "en_US_POSIX"), chart.constant, entry.rating)
         text(values, edge - 14, y + 85, 19, Ink.muted, alignment: .right)
-        let labels = judgmentLabels(entry.record.judgments ?? Judgments.infer(notes: chart.notes, score: entry.record.value))
+        let labels = judgmentLabels(entry.record.judgments)
         text(labels[0], labelX, y + 110, 18, JudgmentColors.pure)
         text(labels[1], edge - 86, y + 110, 18, JudgmentColors.far, alignment: .right)
         text(labels[2], edge - 14, y + 110, 18, JudgmentColors.lost, alignment: .right)

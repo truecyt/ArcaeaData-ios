@@ -115,6 +115,12 @@ final class OcrSummaryConfirmationTests: XCTestCase {
             try XCTUnwrap(context.evaluateScript(call)?.toDictionary() as? [String: Any])
         }
         let region = try result("window.region(sample,[9981902,9981901],[3],[0],window.clear([],['FULL RECALL']),false)")
+        XCTAssertEqual(region["clearType"] as? String, "fullRecall")
+        XCTAssertNil(try result("window.clear(['Full Recall'], [])")["clearType"] as? String)
+        XCTAssertNil(try result("window.clear([], ['FULL REC'])")["clearType"] as? String)
+        XCTAssertTrue(try fused(["clearType": "pureMemory"]).reviewSummary(songs: [song]).issues.contains(.clearConflict))
+        let nativeClear = OcrCandidateFusion.resolve(candidates: [], regions: [:], songs: [song], cleared: true, clearType: .clear)
+        XCTAssertTrue(try fused(["clearType": "fullRecall"], vision: nativeClear).reviewSummary(songs: [song]).issues.contains(.clearConflict))
         XCTAssertTrue(try fused(region).reviewSummary(songs: [song]).issues.contains(.ambiguousNumbers))
         let inferred = try result("window.auto({...sample,ocrLabels:{},judgmentCandidates:[],ocrClear:window.clear([],[])},sample.chart)")
         let missing = try fused(inferred).reviewSummary(songs: [song])
@@ -167,7 +173,8 @@ final class OcrSummaryConfirmationTests: XCTestCase {
             scoresDatabaseURL: root.appendingPathComponent("scores.db"), catalogSync: CatalogSync(syncRoot: root, sessionConfiguration: config))
         await app.load()
         await app.catalogCheckTask?.value
-        let reading = try fused(["clear": "unknown"], vision: native(cleared: true))
+        let reading = try fused(["clear": "unknown"], vision: OcrCandidateFusion.resolve(candidates: [], regions: [:],
+            songs: [song], cleared: true, clearType: .fullRecall))
         let single = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batches"))
         single.beginImport()
         try await single.waitForBatchWrites()
@@ -178,6 +185,7 @@ final class OcrSummaryConfirmationTests: XCTestCase {
         single.confirmSummary(reading, reviewID: singleID)
         XCTAssertEqual(app.scores[59]?.judgments, judgments)
         XCTAssertEqual(app.scores[59]?.cleared, true)
+        XCTAssertEqual(app.records[59]?.highScore.clearType, .fullRecall)
         XCTAssertEqual(app.history.count, 1)
 
         let batch = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batches"))

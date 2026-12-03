@@ -27,10 +27,11 @@ public enum OcrScriptSafety {
 
     static let observationsHelper = """
     function arcaeaClearEvidence(titles, strips) {
-      const text = [...strips, ...titles].join(' ');
-      const positive = /\\b(?:PURE\\s*MEM\\w*|FULL\\s*REC\\w*|TRACK\\s*COMP\\w*|EASY\\s*CLEAR|HARD\\s*CLEAR)\\b/i.test(text);
-      const negative = /\\bTRACK\\s*L[O0]ST\\b/i.test(text);
-      return {value: je(titles, strips), conflict: positive && negative};
+      const badges = [['pureMemory', /\\bPURE\\s*MEMORY\\b/i], ['fullRecall', /\\bFULL\\s*RECALL\\b/i],
+        ['clear', /\\b(?:TRACK\\s*COMPLETE|(?:EASY|HARD)\\s*CLEAR)\\b/i], ['trackLost', /\\bTRACK\\s*(?:L[O0]ST|FAILED)\\b/i]];
+      const matches = badges.filter(([,pattern]) => strips.some(text => pattern.test(text)));
+      const clearType = matches.length === 1 ? matches[0][0] : undefined;
+      return {clearType, value: clearType === 'trackLost' ? 'failed' : clearType ? 'cleared' : 'unknown', conflict: matches.length > 1};
     }
     function arcaeaChartChoices(selected, candidates, difficulty, level, result, flags) {
       if (!selected) return [];
@@ -66,7 +67,7 @@ public enum OcrScriptSafety {
         }
       }
       if (ambiguous || solutions > 1) flags.push('ambiguous');
-      return {reviewFlags: flags, clear:clear.value, far: fars.includes(result.far) ? result.far : null,
+      return {reviewFlags: flags, clear:clear.value, clearType:clear.clearType, far: fars.includes(result.far) ? result.far : null,
               lost: losts.includes(result.lost) ? result.lost : null, observations:arcaeaObservations(scores, fars, losts,
               arcaeaChartChoices(chart, candidates, difficulty, level, result, flags))};
     }
@@ -88,7 +89,7 @@ public enum OcrScriptSafety {
           row.pure != null && result.pure != null && row.pure !== result.pure)) flags.push('pure');
       const observed = field => labels[field] === result[field] || rows.some(row => row[field] === result[field]);
       const readings = field => [...new Set([labels[field], ...rows.map(row => row[field])].filter(Number.isInteger))];
-      return {reviewFlags: flags, clear:result.ocrClear.value, far:observed('far') ? result.far : null,
+      return {reviewFlags: flags, clear:result.ocrClear.value, clearType:result.ocrClear.clearType, far:observed('far') ? result.far : null,
               lost:observed('lost') ? result.lost : null, observations:arcaeaObservations(result.ocrScores || [], readings('far'),
               readings('lost'), arcaeaChartChoices(chart, result.candidates || [], result.ocrDifficulty, null, result, flags), labels)};
     }

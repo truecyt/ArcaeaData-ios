@@ -41,7 +41,7 @@ private struct ScoreDeletionConfirmation: ViewModifier {
                 Button("删除成绩", role: .destructive) { delete(selected) }
                 Button("取消", role: .cancel) {}
             } message: { selected in
-                Text(selected.message)
+                Text("\(selected.message)\n将一并删除该谱面的最高分和最佳通关纪录。可从成绩历史撤销。")
             }
             .safeAreaInset(edge: .bottom) {
                 if let deletionError {

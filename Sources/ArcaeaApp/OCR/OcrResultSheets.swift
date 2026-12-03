@@ -79,7 +79,7 @@ struct OcrResultSheets: View {
                             .font(.subheadline.monospacedDigit())
                         Text("Far \(number(reading.far)) · Lost \(number(reading.lost))")
                             .font(.subheadline.monospacedDigit())
-                        Text(ScoreDraft.ClearStatus(reading.cleared).label)
+                        ClearBadge(type: summary.play?.clearType ?? reading.clearType ?? ClearType(cleared: reading.cleared))
                         if judgments != nil, reading.pure == nil || reading.shinyPure == nil {
                             Text("缺少的 Pure 判定已按分数与物量反算。")
                                 .font(.footnote)

@@ -138,7 +138,7 @@ struct LocalBestView: View {
 
     private func rankingRow(_ entry: RankedScore, rank: Int) -> some View {
         NavigationLink(value: entry.chart.id) {
-            BestScoreCard(entry: entry, rank: rank)
+            BestScoreCard(entry: entry, rank: rank, record: store.records[entry.id])
         }
         .bestListRow()
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -193,6 +193,7 @@ struct LocalBestView: View {
 private struct BestScoreCard: View {
     let entry: RankedScore
     let rank: Int
+    let record: ScoreRecord?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -211,6 +212,12 @@ private struct BestScoreCard: View {
                 Text(entry.chart.difficultyLabel)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(entry.chart.difficulty.color)
+                if let record {
+                    HStack {
+                        Text(record.highScore == record.bestClear ? "最高分 · 最佳通关" : "最高分那局")
+                        ClearBadge(type: record.highScore.clearType)
+                    }.font(.subheadline)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { scoreAndGrade }
                     VStack(alignment: .leading, spacing: 4) { scoreAndGrade }
@@ -218,9 +225,14 @@ private struct BestScoreCard: View {
                 Text("单曲评级 \(entry.rating.formatted(.number.precision(.fractionLength(4))))")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(Ink.color(Ink.muted))
-                JudgmentLabelsView(
-                    judgments: entry.record.judgments ?? Judgments.infer(notes: entry.chart.notes, score: entry.record.value)
-                )
+                JudgmentLabelsView(judgments: entry.record.judgments)
+                if let record, record.highScore != record.bestClear {
+                    HStack {
+                        Text("最佳通关那局")
+                        ClearBadge(type: record.bestClear.clearType)
+                        Text(formattedScore(record.bestClear.score)).monospacedDigit()
+                    }.font(.subheadline)
+                }
             }
         }
         .catalogCard()

@@ -6,7 +6,7 @@ struct ChartDetailView: View {
     private struct EditorContext: Identifiable {
         let song: Song
         let chart: Chart
-        let record: LocalScore?
+        let record: ScorePlay?
         var id: Int { chart.id }
     }
 
@@ -196,55 +196,42 @@ struct ChartDetailView: View {
                     .foregroundStyle(Ink.color(Ink.dangerText))
                 Button("重试", action: store.retryScores)
             case .ready:
-                if let record = store.scores[chart.id] {
+                if let record = store.records[chart.id] {
                     scoreRecord(record, chart: chart)
                 } else {
-                    editButton(chart, record: nil)
+                    editButton(chart, record: nil, title: "录入成绩")
                 }
             }
         }
         .catalogCard()
     }
 
-    private func scoreRecord(_ record: LocalScore, chart: Chart) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
+    private func scoreRecord(_ record: ScoreRecord, chart: Chart) -> some View {
+        let shared = record.highScore == record.bestClear
         return VStack(alignment: .leading, spacing: 10) {
-            layout {
-                Text(formattedScore(record.value))
-                    .font(.title2.bold().monospacedDigit())
-                GradeIcon(score: record.value)
+            ScorePlayView(title: shared ? "最高分那局 · 最佳通关那局" : "最高分那局", play: record.highScore)
+            editButton(chart, record: record.highScore, title: "更正这局最高分纪录")
+            if !shared {
+                Divider()
+                ScorePlayView(title: "最佳通关那局", play: record.bestClear)
+                editButton(chart, record: record.bestClear, title: "更正这局最佳通关纪录")
             }
-            Text(ScoreDraft.ClearStatus(record.cleared).label)
-                .font(.subheadline)
-                .foregroundStyle(Ink.color(Ink.muted))
-            JudgmentLabelsView(judgments: record.judgments ?? Judgments.infer(notes: chart.notes, score: record.value))
-
-            layout {
-                editButton(chart, record: record)
-                Button(role: .destructive) {
-                    deletionPrompt = ScoreDeletionPrompt(song: currentSong ?? song, chart: chart, record: record)
-                } label: {
-                    Text("删除成绩")
-                        .foregroundStyle(Ink.color(Ink.dangerText))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-            }
+            Divider()
+            editButton(chart, record: nil, title: "新增一局")
+            Button("删除此谱面成绩", role: .destructive) {
+                deletionPrompt = ScoreDeletionPrompt(song: currentSong ?? song, chart: chart, record: record.localScore)
+            }.buttonStyle(.bordered).controlSize(.large)
         }
     }
 
-    private func editButton(_ chart: Chart, record: LocalScore?) -> some View {
+    private func editButton(_ chart: Chart, record: ScorePlay?, title: String) -> some View {
         Button {
             editor = EditorContext(song: currentSong ?? song, chart: chart, record: record)
         } label: {
-            Text(record == nil ? "录入成绩" : "修改成绩")
-                .foregroundStyle(Ink.color(Ink.background))
+            Text(title)
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.bordered)
         .controlSize(.large)
     }
 

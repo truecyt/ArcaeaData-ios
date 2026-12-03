@@ -137,7 +137,7 @@ struct OcrBatchView: View {
                 .disabled(busy || drafts.hasPending)
             }
             if busy { ProgressView("正在读取或保存…") }
-            Text("同谱面取最高分，成绩有变化时记录一次可撤销历史。其余图片可继续校对。")
+            Text("同谱面分别保留最高分和最佳通关那局。成绩有变化时记录一次可撤销历史，其余图片可继续校对。")
                 .font(.footnote).foregroundStyle(.secondary)
         } else if batch.status == .submitting {
             Text("上次保存尚待核对。可重试已冻结的选择，或返回校对。")

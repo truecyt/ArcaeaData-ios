@@ -39,7 +39,7 @@ enum OcrRecognitionPipeline {
             var issues = evidence?.blockingIssues ?? [.legacy]
             if native.chart != nil, evidence?.reviewFields.contains(.title) == true { issues.append(.chartConflict) }
             let reading = OcrReading(chart: native.chart, score: native.score, pure: native.pure,
-                shinyPure: native.shinyPure, far: native.far, lost: native.lost, cleared: native.cleared,
+                shinyPure: native.shinyPure, far: native.far, lost: native.lost, cleared: native.cleared, clearType: native.clearType,
                 verification: "partial",
                 debugLog: OcrDiagnostics.clampLog(native.debugLog + "\n[WASM fallback] " + error.localizedDescription),
                 evidence: OcrReviewEvidence(engine: "Apple Vision (fallback incomplete)", regions: boxes,

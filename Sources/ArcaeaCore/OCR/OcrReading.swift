@@ -71,13 +71,14 @@ public struct OcrReading: Equatable, Sendable {
     public let far: Int?
     public let lost: Int?
     public let cleared: Bool?
+    public let clearType: ClearType?
     public let verification: String
     public let message: String
     public let debugLog: String
     public let evidence: OcrReviewEvidence?
 
     public init(chart: OcrChart? = nil, score: Int? = nil, pure: Int? = nil, shinyPure: Int? = nil,
-                far: Int? = nil, lost: Int? = nil, cleared: Bool? = nil, verification: String,
+                far: Int? = nil, lost: Int? = nil, cleared: Bool? = nil, clearType: ClearType? = nil, verification: String,
                 message: String = "", debugLog: String = "", evidence: OcrReviewEvidence? = nil) {
         self.chart = chart
         self.score = score
@@ -85,7 +86,8 @@ public struct OcrReading: Equatable, Sendable {
         self.shinyPure = shinyPure
         self.far = far
         self.lost = lost
-        self.cleared = cleared
+        self.cleared = cleared ?? clearType?.cleared
+        self.clearType = clearType
         self.verification = verification
         self.message = message
         self.debugLog = debugLog
@@ -97,7 +99,7 @@ public struct OcrReading: Equatable, Sendable {
     }
 
     public func verifiedScore(localChart: Chart) -> LocalScore? {
-        guard evidence?.isSufficient != false, evidence?.reviewFields.isEmpty != false,
+        guard !conflictingClear, evidence?.isSufficient != false, evidence?.reviewFields.isEmpty != false,
               evidence?.blockingIssues?.isEmpty != false,
               verification == "verified" || verification == "repaired", chart?.notes == localChart.notes,
               chart?.sequence == nil || chart?.sequence == localChart.id,
@@ -110,15 +112,35 @@ public struct OcrReading: Equatable, Sendable {
 
     public struct ReviewSummary {
         public let match: (song: Song, chart: Chart)?
-        public let score: LocalScore?
+        public let play: ScorePlay?
+        public var score: LocalScore? { play?.localScore }
         public let issues: [OcrReviewIssue]
         public let systemVerified: Bool
+    }
+
+    private var conflictingClear: Bool {
+        guard let clearType else { return false }
+        if clearType.cleared != cleared { return true }
+        switch clearType {
+        case .pureMemory: return far.map { $0 != 0 } == true || lost.map { $0 != 0 } == true
+        case .fullRecall: return far == 0 || lost.map { $0 != 0 } == true
+        default: return false
+        }
+    }
+
+    public func resolvedClearType(notes: Int) -> ClearType {
+        if let clearType { return clearType }
+        guard cleared == true, chart?.notes == notes, let far, let lost, lost == 0, let score,
+              let verified = JudgmentRange.from(notes: notes, far: far, lost: lost)?.fromScore(score),
+              pure == verified.pure, shinyPure == verified.shinyPure else { return ClearType(cleared: cleared) }
+        return far == 0 ? .pureMemory : .fullRecall
     }
 
     public func reviewSummary(songs: [Song]) -> ReviewSummary {
         let match = findLocal(songs: songs)
         let verified = match.flatMap { verifiedScore(localChart: $0.chart) }
         var issues = evidence?.blockingIssues ?? []
+        if conflictingClear { issues.append(.clearConflict) }
         var judgments: Judgments?
         if let match {
             if chart?.notes != match.chart.notes { issues.append(.notes) }
@@ -138,12 +160,12 @@ public struct OcrReading: Equatable, Sendable {
         if issues.isEmpty, evidence?.blockingIssues == nil, verified == nil { issues.append(.legacy) }
         var seen = Set<OcrReviewIssue>()
         issues = issues.filter { seen.insert($0).inserted }
-        let value: LocalScore?
-        if issues.isEmpty, let score, let judgments, let cleared {
-            value = LocalScore(value: score, judgments: judgments, cleared: cleared,
-                updatedAt: Int64(Date().timeIntervalSince1970 * 1000))
+        let value: ScorePlay?
+        if issues.isEmpty, let score, let judgments, let match, cleared != nil {
+            value = ScorePlay(score: score, updatedAt: Int64(Date().timeIntervalSince1970 * 1000), pure: judgments.pure,
+                shinyPure: judgments.shinyPure, far: judgments.far, lost: judgments.lost, clearType: resolvedClearType(notes: match.chart.notes))
         } else { value = nil }
-        return ReviewSummary(match: match, score: value, issues: issues, systemVerified: value != nil && verified != nil)
+        return ReviewSummary(match: match, play: value, issues: issues, systemVerified: value != nil && verified != nil)
     }
 
     func number(for field: OcrRegionKind) -> Int? {
@@ -164,6 +186,7 @@ public struct OcrReading: Equatable, Sendable {
         if let far { json["far"] = far }
         if let lost { json["lost"] = lost }
         if let cleared { json["clear"] = cleared ? "cleared" : "failed" }
+        if let clearType { json["clearType"] = clearType.rawValue }
         if !debugLog.isEmpty { json["debugLog"] = OcrDiagnostics.clampLog(debugLog) }
         if let evidence, let encoded = try? JSONEncoder().encode(evidence),
            let object = try? JSONSerialization.jsonObject(with: encoded) { json["evidence"] = object }
@@ -213,7 +236,8 @@ public struct OcrReading: Equatable, Sendable {
         } else { evidence = nil }
         return try OcrReading(chart: chart, score: number(json["score"]), pure: number(json["pure"]),
                               shinyPure: number(json["shinyPure"]), far: number(json["far"]), lost: number(json["lost"]),
-                              cleared: cleared, verification: requiredString("verification", in: json),
+                              cleared: cleared, clearType: (json["clearType"] as? String).flatMap(ClearType.init(rawValue:)),
+                              verification: requiredString("verification", in: json),
                               message: optionalString(json["message"]), debugLog: optionalString(json["debugLog"]), evidence: evidence)
     }
 

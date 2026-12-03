@@ -8,7 +8,7 @@ struct OcrScoreEditorActions {
     let showDiagnostics: (ScoreDraft) -> Void
     let cancel: (ScoreDraft) -> Void
     let saved: () -> Void
-    var stage: ((LocalScore, ScoreDraft) async throws -> Void)? = nil
+    var stage: ((ScorePlay, ScoreDraft) async throws -> Void)? = nil
     var draftChanged: ((ScoreDraft) -> Void)? = nil
     var showField: ((OcrRegionKind, ScoreDraft) -> Void)? = nil
     var evidence: OcrReviewEvidence? = nil
@@ -22,7 +22,7 @@ struct ScoreEditorSheet: View {
 
     let song: Song
     let chart: Chart
-    let record: LocalScore?
+    let record: ScorePlay?
     let ocrActions: OcrScoreEditorActions?
 
     @Environment(\.dismiss) private var dismiss
@@ -33,13 +33,13 @@ struct ScoreEditorSheet: View {
     @State private var actionError: String?
     @State private var isSaving = false
 
-    init(song: Song, chart: Chart, record: LocalScore?, initialDraft: ScoreDraft? = nil,
+    init(song: Song, chart: Chart, record: ScorePlay?, initialDraft: ScoreDraft? = nil,
          ocrActions: OcrScoreEditorActions? = nil) {
         self.song = song
         self.chart = chart
         self.record = record
         self.ocrActions = ocrActions
-        _draft = State(initialValue: initialDraft ?? ScoreDraft(record: record, notes: chart.notes))
+        _draft = State(initialValue: initialDraft ?? ScoreDraft(play: record, notes: chart.notes))
     }
 
     var body: some View {
@@ -88,7 +88,9 @@ struct ScoreEditorSheet: View {
                 } header: {
                     Text("判定")
                 } footer: {
-                    Text("Far 和 Lost 可同时留空。大 Pure 留空时，回填使用 0。")
+                    if let record, record.localScore.judgments == nil, [record.pure, record.shinyPure, record.far, record.lost].contains(where: { $0 != nil }) {
+                        Text("此局仅有部分判定。只修改通关时保留已存各项；重新填写 Far 和 Lost 可校验完整判定。原 Pure：\(record.pure.map(String.init) ?? "未记录")。")
+                    } else { Text("Far 和 Lost 可同时留空。大 Pure 留空时，回填使用 0。") }
                 }
 
                 if let range = try? draft.judgmentRange() {
@@ -200,7 +202,7 @@ struct ScoreEditorSheet: View {
     private var validationMessage: String? {
         guard draft.hasInput else { return nil }
         do {
-            _ = try draft.validatedScore()
+            _ = try draft.validatedPlay()
             return nil
         } catch {
             return error.localizedDescription
@@ -218,16 +220,13 @@ struct ScoreEditorSheet: View {
 
     func saveDraft(_ draft: ScoreDraft, to store: AppStore) throws {
         guard ocrActions?.stage == nil else { throw OcrBatchStore.Failure.invalidItem }
-        let value = try draft.validatedScore()
-        try store.saveScore(chart: chart, score: value.value, judgments: value.judgments, cleared: value.cleared,
-                            source: ocrActions == nil ? .manual : .ocr)
+        let play = try draft.validatedPlay(updatedAt: record?.updatedAt ?? ScoreStore.currentTimestamp())
+        try store.savePlay(chart: chart, play: play, correcting: record, source: ocrActions == nil ? .manual : .ocr)
     }
 
     func saveDraftAwaitingStage(_ draft: ScoreDraft, to store: AppStore) async throws {
         if let stage = ocrActions?.stage {
-            let value = try draft.validatedScore()
-            try await stage(LocalScore(value: value.value, judgments: value.judgments, cleared: value.cleared,
-                                       updatedAt: ScoreStore.currentTimestamp()), draft)
+            try await stage(draft.validatedPlay(), draft)
         } else {
             try saveDraft(draft, to: store)
         }

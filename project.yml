@@ -32,6 +32,9 @@ targets:
     sources:
       - path: Sources/AppAssets/Assets.xcassets
         buildPhase: resources
+      - path: Resources/ClearIcons
+        buildPhase: resources
+        type: folder
       - path: Sources/ArcaeaApp
         excludes:
           - Info.plist
@@ -116,6 +119,9 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: Resources/ClearIcons
+        buildPhase: resources
+        type: folder
       - path: Sources/ArcaeaApp
         excludes:
           - Info.plist

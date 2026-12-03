@@ -278,21 +278,14 @@ private struct ScoreRestoreReview: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(Ink.color(Ink.muted))
             Text(chartTitle(record.chartID)).font(.headline)
-            HStack {
-                Text(formattedScore(record.score)).monospacedDigit()
-                GradeIcon(score: record.score)
-            }
-            if let judgments = record.localScore.judgments {
-                JudgmentLabelsView(judgments: judgments)
-                Text("大 Pure \(judgments.shinyPure)").font(.subheadline.monospacedDigit())
-            } else {
-                ForEach(HistoryRecordPresentation.partialJudgments(record), id: \.self) { text in
-                    Text(text).font(.subheadline.monospacedDigit())
-                }
-            }
-            Text(HistoryRecordPresentation.clearText(record))
+            ScorePlayView(title: record.highScore == record.bestClear ? "最高分那局 · 最佳通关那局" : "最高分那局", play: record.highScore)
             Text("成绩时间 \(HistoryRecordPresentation.date(record.updatedAt))")
                 .font(.caption).foregroundStyle(Ink.color(Ink.muted))
+            if record.highScore != record.bestClear {
+                ScorePlayView(title: "最佳通关那局", play: record.bestClear)
+                Text("成绩时间 \(HistoryRecordPresentation.date(record.bestClear.updatedAt))")
+                    .font(.caption).foregroundStyle(Ink.color(Ink.muted))
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -342,21 +335,6 @@ private struct ScoreRestoreReview: View {
 }
 
 enum HistoryRecordPresentation {
-    static func partialJudgments(_ record: ScoreRecord) -> [String] {
-        ["Pure \(record.pure.map(String.init) ?? "未记录")",
-         "大 Pure \(record.shinyPure.map(String.init) ?? "未记录")",
-         "Far \(record.far.map(String.init) ?? "未记录")",
-         "Lost \(record.lost.map(String.init) ?? "未记录")"]
-    }
-
-    static func clearText(_ record: ScoreRecord) -> String {
-        switch record.cleared {
-        case true?: return "已通关"
-        case false?: return "未通关"
-        case nil: return "通关状态未知"
-        }
-    }
-
     static func date(_ timestamp: Int64) -> String {
         Date(timeIntervalSince1970: Double(timestamp) / 1_000).formatted(date: .abbreviated, time: .standard)
     }

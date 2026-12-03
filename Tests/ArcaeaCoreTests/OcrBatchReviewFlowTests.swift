@@ -55,6 +55,52 @@ final class OcrBatchReviewFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testAuxesiaSingleAndBatchKeepIndependentWinnersOnRetry() async throws {
+        let app = try await appStore()
+        let song = try XCTUnwrap(app.snapshot.songs.first { $0.charts.contains { $0.id == 44 } })
+        let chart = try XCTUnwrap(song.charts.first { $0.id == 44 })
+        XCTAssertEqual(chart.notes, 1_000)
+        let matched = OcrChart(title: song.title, pack: song.pack, difficulty: chart.difficulty.label, notes: chart.notes, sequence: chart.id)
+        let high = OcrReading(chart: matched, score: 9_980_950, pure: 997, shinyPure: 950, far: 2, lost: 1,
+                              clearType: .clear, verification: "verified")
+        let full = OcrReading(chart: matched, score: 9_970_950, pure: 994, shinyPure: 950, far: 6, lost: 0,
+                              clearType: .fullRecall, verification: "verified")
+        let single = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("single"))
+        single.beginImport()
+        try await single.waitForBatchWrites()
+        single.resultState = .review(reading: high)
+        single.confirmSummary(high, reviewID: single.reviewID)
+        let first = try XCTUnwrap(app.records[44]?.highScore)
+        XCTAssertEqual(first.clearType, .clear)
+        let batch = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("batch")) { image, _ in
+            OcrRunOutput(reading: image.fileName.contains("high") ? high : full, consoleLines: [], elapsedMs: 1)
+        }
+        let batchID = try await append(["high", "full"], to: batch)
+        batch.startBatchRecognition(batchID: batchID)
+        await batch.waitForBatchRecognition()
+        try await batch.selectVerifiedBatchRows(batchID: batchID, items: XCTUnwrap(batch.batch?.items))
+        let selected = try XCTUnwrap(batch.batch?.items)
+        XCTAssertEqual(selected.map { $0.confirmedRecord?.highScore.clearType }, [.clear, .fullRecall])
+        var legacy = try XCTUnwrap(selected.last)
+        var oldReading = full.toJson()
+        oldReading.removeValue(forKey: "clearType")
+        legacy.reading = try OcrReading.read(json: oldReading)
+        legacy.confirmedRecord = ScoreRecord(chartID: 44, score: 9_970_950, updatedAt: 5, pure: 994, shinyPure: 950, far: 6, lost: 0, cleared: true)
+        XCTAssertTrue(batch.batchReview(legacy).isSelected)
+        try await batch.saveBatchSelection(batchID: batchID, items: selected)
+        try await batch.saveBatchSelection(batchID: batchID, items: selected)
+        XCTAssertEqual(app.history.count, 2)
+        XCTAssertEqual(app.records[44]?.highScore, first)
+        let bestClear = try XCTUnwrap(app.records[44]?.bestClear)
+        XCTAssertEqual(bestClear.clearType, .fullRecall)
+        XCTAssertEqual(bestClear.score, 9_970_950)
+        XCTAssertEqual(bestClear.localScore.judgments, Judgments(pure: 994, shinyPure: 950, far: 6, lost: 0))
+        XCTAssertEqual(app.localBest.entries.first?.record.value, 9_980_950)
+        XCTAssertEqual(app.records[44]?.highScore.localScore.judgments, Judgments(pure: 997, shinyPure: 950, far: 2, lost: 1))
+        batch.finish()
+    }
+
+    @MainActor
     func testMixedBatchRunsSeriallyAndOnlyExplicitSelectionWritesScores() async throws {
         let app = try await appStore()
         var calls: [String] = []

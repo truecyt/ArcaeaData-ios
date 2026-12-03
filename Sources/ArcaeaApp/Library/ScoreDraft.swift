@@ -2,10 +2,13 @@ import ArcaeaCore
 import Foundation
 
 struct ScoreDraft: Equatable {
-    enum ClearStatus: CaseIterable, Hashable {
-        case cleared
-        case failed
-        case unknown
+    enum ClearStatus: Int, CaseIterable {
+        case cleared = 0
+        case failed = 1
+        case unknown = 2
+        case fullRecall = 3
+        case pureMemory = 4
+        case automatic = 5
 
         init(_ value: Bool?) {
             switch value {
@@ -16,20 +19,30 @@ struct ScoreDraft: Equatable {
         }
 
         var value: Bool? {
-            switch self {
-            case .cleared: return true
-            case .failed: return false
-            case .unknown: return nil
+            type.cleared
+        }
+
+        init(type: ClearType) {
+            switch type {
+            case .unknown: self = .unknown
+            case .trackLost: self = .failed
+            case .clear: self = .cleared
+            case .fullRecall: self = .fullRecall
+            case .pureMemory: self = .pureMemory
             }
         }
 
-        var label: String {
+        var type: ClearType {
             switch self {
-            case .cleared: return "已通关"
-            case .failed: return "未通关"
-            case .unknown: return "通关状态未知"
+            case .unknown, .automatic: return .unknown
+            case .failed: return .trackLost
+            case .cleared: return .clear
+            case .fullRecall: return .fullRecall
+            case .pureMemory: return .pureMemory
             }
         }
+
+        var label: String { self == .automatic ? "按判定识别" : type.displayName }
     }
 
     enum ValidationError: LocalizedError, Equatable {
@@ -42,6 +55,7 @@ struct ScoreDraft: Equatable {
         case invalidShinyPure(Int)
         case shinyScoreMismatch
         case storedJudgmentsNeedReview
+        case clearConflict
 
         var errorDescription: String? {
             switch self {
@@ -63,6 +77,7 @@ struct ScoreDraft: Equatable {
                 return "大 Pure 与当前分数不一致，可调整数值或按判定回填分数。"
             case .storedJudgmentsNeedReview:
                 return "原判定与当前谱面不一致。请核对并修改判定，或按判定回填分数。"
+            case .clearConflict: return "通关标签与 Far / Lost 不一致，请核对本局。"
             }
         }
     }
@@ -80,11 +95,12 @@ struct ScoreDraft: Equatable {
     var lost: String { didSet { if lost != oldValue { reviewRequired = false } } }
     var shinyPure: String { didSet { if shinyPure != oldValue { reviewRequired = false } } }
     private var reviewRequired = false
+    private var originalPartial: ScorePlay?
 
     init(record: LocalScore?, notes: Int) {
         self.notes = notes
         score = record.map { String($0.value) } ?? ""
-        clearStatus = ClearStatus(record?.cleared)
+        clearStatus = record == nil ? .automatic : ClearStatus(record?.cleared)
         let judgments = record?.judgments
         far = judgments.map { String($0.far) } ?? ""
         lost = judgments.map { String($0.lost) } ?? ""
@@ -95,13 +111,26 @@ struct ScoreDraft: Equatable {
         }
     }
 
+    init(play: ScorePlay?, notes: Int) {
+        self.init(record: play?.localScore, notes: notes)
+        if let play {
+            clearStatus = ClearStatus(type: play.clearType)
+            if play.localScore.judgments == nil {
+                originalPartial = play
+                far = play.far.map(String.init) ?? ""
+                lost = play.lost.map(String.init) ?? ""
+                shinyPure = play.shinyPure.map(String.init) ?? ""
+            }
+        }
+    }
+
     init(reading: OcrReading?, notes: Int) {
         self.init(record: nil, notes: notes)
         score = reading?.score.map(String.init) ?? ""
         far = reading?.far.map(String.init) ?? ""
         lost = reading?.lost.map(String.init) ?? ""
         shinyPure = reading?.shinyPure.map(String.init) ?? ""
-        clearStatus = ClearStatus(reading?.cleared)
+        clearStatus = ClearStatus(type: reading?.resolvedClearType(notes: notes) ?? .unknown)
     }
 
     init(returnState: OcrReturnState, notes: Int) {
@@ -111,14 +140,14 @@ struct ScoreDraft: Equatable {
             far = farText
             lost = lostText
             shinyPure = shinyText
-            clearStatus = ClearStatus.allCases.indices.contains(clearedIndex) ? ClearStatus.allCases[clearedIndex] : .unknown
+            clearStatus = ClearStatus(rawValue: clearedIndex) ?? .unknown
         }
     }
 
     func returnState(chartId: Int, reading: OcrReading?, reviewTitle: String?) -> OcrReturnState {
         .editScore(chartId: chartId, reading: reading, reviewTitle: reviewTitle, scoreText: score,
                    farText: far, lostText: lost, shinyText: shinyPure,
-                   clearedIndex: ClearStatus.allCases.firstIndex(of: clearStatus) ?? 2)
+                   clearedIndex: clearStatus.rawValue)
     }
 
     var hasInput: Bool {
@@ -150,12 +179,8 @@ struct ScoreDraft: Equatable {
 
     func validatedScore() throws -> ValidatedScore {
         guard !reviewRequired else { throw ValidationError.storedJudgmentsNeedReview }
-        let range = try judgmentRange()
-        let (maximum, overflow) = 10_000_000.addingReportingOverflow(notes)
-        guard notes > 0, !overflow else { throw ValidationError.invalidNotes }
-        guard let value = Int(score.trimmed) else { throw ValidationError.invalidScore }
-        guard (0...maximum).contains(value) else { throw ValidationError.scoreOutOfRange(maximum) }
-        guard let range else {
+        let value = try scoreValue()
+        guard let range = try judgmentRange() else {
             return ValidatedScore(value: value, judgments: nil, cleared: clearStatus.value)
         }
         guard let judgments = range.fromScore(value) else { throw ValidationError.scoreJudgmentsMismatch }
@@ -163,6 +188,30 @@ struct ScoreDraft: Equatable {
             throw ValidationError.shinyScoreMismatch
         }
         return ValidatedScore(value: value, judgments: judgments, cleared: clearStatus.value)
+    }
+
+    func validatedPlay(updatedAt: Int64 = ScoreStore.currentTimestamp()) throws -> ScorePlay {
+        if let originalPartial, far == (originalPartial.far.map(String.init) ?? ""),
+           lost == (originalPartial.lost.map(String.init) ?? ""), shinyPure == (originalPartial.shinyPure.map(String.init) ?? "") {
+            return ScorePlay(score: try scoreValue(), updatedAt: updatedAt, pure: originalPartial.pure, shinyPure: originalPartial.shinyPure,
+                far: originalPartial.far, lost: originalPartial.lost, clearType: clearStatus.type)
+        }
+        let value = try validatedScore()
+        let judgments = value.judgments
+        var type = clearStatus.type
+        if clearStatus == .automatic, let judgments, judgments.lost == 0 { type = judgments.far == 0 ? .pureMemory : .fullRecall }
+        if let judgments, ((type == .pureMemory && judgments.far != 0) || (type == .fullRecall && judgments.far == 0) ||
+            ([ClearType.fullRecall, .pureMemory].contains(type) && judgments.lost != 0)) { throw ValidationError.clearConflict }
+        return ScorePlay(score: value.value, updatedAt: updatedAt, pure: judgments?.pure, shinyPure: judgments?.shinyPure,
+            far: judgments?.far, lost: judgments?.lost, clearType: type)
+    }
+
+    private func scoreValue() throws -> Int {
+        let (maximum, overflow) = 10_000_000.addingReportingOverflow(notes)
+        guard notes > 0, !overflow else { throw ValidationError.invalidNotes }
+        guard let value = Int(score.trimmed) else { throw ValidationError.invalidScore }
+        guard (0...maximum).contains(value) else { throw ValidationError.scoreOutOfRange(maximum) }
+        return value
     }
 
     private func backfilledValue(in range: JudgmentRange) throws -> Int {
