@@ -584,7 +584,8 @@ final class OcrBatchAppTests: XCTestCase {
         _ = try await reopened.confirm(songs: app.snapshot.songs)
         try app.refreshLocalState()
         XCTAssertEqual(app.scores[chart.id]?.judgments, first.confirmedRecord?.localScore.judgments)
-        XCTAssertEqual(app.scores[chart.id]?.cleared, true)
+        XCTAssertEqual(app.scores[chart.id]?.cleared, false)
+        XCTAssertEqual(app.records[chart.id]?.bestClear.clearType, .clear)
         XCTAssertEqual(app.scores[chart.id]?.updatedAt, 11)
         try assertCommitted(app)
     }

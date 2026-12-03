@@ -63,8 +63,18 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         let matched = OcrChart(title: song.title, pack: song.pack, difficulty: chart.difficulty.label, notes: chart.notes, sequence: chart.id)
         let high = OcrReading(chart: matched, score: 9_980_950, pure: 997, shinyPure: 950, far: 2, lost: 1,
                               clearType: .clear, verification: "verified")
-        let full = OcrReading(chart: matched, score: 9_970_950, pure: 994, shinyPure: 950, far: 6, lost: 0,
-                              clearType: .fullRecall, verification: "verified")
+        let noBadge = try OcrReading.read(json: ["chart": matched.toJson(), "score": 9_970_950, "pure": 994, "shinyPure": 950,
+            "far": 6, "lost": 0, "clear": "unknown", "verification": "verified", "reviewFlags": [],
+            "observations": ["scores": [9_970_950], "pure": 994, "shinyPure": 950, "fars": [6], "losts": [0], "chartIDs": [44]]])
+        let vision = OcrCandidateFusion.resolve(candidates: [], regions: [:], songs: [song], cleared: nil)
+        let full = OcrCandidateFusion.fuse(native: vision, fallback: noBadge, songs: [song], automatic: true)
+        XCTAssertNil(full.clearType)
+        let restored = try OcrReading.read(json: full.toJson()).reviewSummary(songs: [song])
+        XCTAssertEqual(restored.play?.clearType, .fullRecall)
+        XCTAssertFalse(restored.systemVerified)
+        let legacyPerfect = OcrReading(chart: matched, score: 10_000_950, pure: 1_000, shinyPure: 950, far: 0, lost: 0,
+            cleared: true, verification: "verified")
+        XCTAssertEqual(legacyPerfect.reviewSummary(songs: [song]).play?.clearType, .clear)
         let single = OcrFlowCoordinator(store: app, batchRoot: root.appendingPathComponent("single"))
         single.beginImport()
         try await single.waitForBatchWrites()
@@ -79,12 +89,13 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         batch.startBatchRecognition(batchID: batchID)
         await batch.waitForBatchRecognition()
         try await batch.selectVerifiedBatchRows(batchID: batchID, items: XCTUnwrap(batch.batch?.items))
+        let weak = try XCTUnwrap(batch.batch?.items.last)
+        XCTAssertEqual(batch.batchReview(weak).kind, .needsApproval)
+        try await batch.selectBatchRow(batchID: batchID, item: weak, selected: true, approveWeak: true)
         let selected = try XCTUnwrap(batch.batch?.items)
         XCTAssertEqual(selected.map { $0.confirmedRecord?.highScore.clearType }, [.clear, .fullRecall])
         var legacy = try XCTUnwrap(selected.last)
-        var oldReading = full.toJson()
-        oldReading.removeValue(forKey: "clearType")
-        legacy.reading = try OcrReading.read(json: oldReading)
+        legacy.reading = OcrReading(chart: matched, score: 9_970_950, pure: 994, shinyPure: 950, far: 6, lost: 0, cleared: true, verification: "verified")
         legacy.confirmedRecord = ScoreRecord(chartID: 44, score: 9_970_950, updatedAt: 5, pure: 994, shinyPure: 950, far: 6, lost: 0, cleared: true)
         XCTAssertTrue(batch.batchReview(legacy).isSelected)
         try await batch.saveBatchSelection(batchID: batchID, items: selected)
@@ -98,6 +109,24 @@ final class OcrBatchReviewFlowTests: XCTestCase {
         XCTAssertEqual(app.localBest.entries.first?.record.value, 9_980_950)
         XCTAssertEqual(app.records[44]?.highScore.localScore.judgments, Judgments(pure: 997, shinyPure: 950, far: 2, lost: 1))
         batch.finish()
+
+        let oldDirectory = root.appendingPathComponent("legacy")
+        let oldStore = try OcrBatchStore(root: oldDirectory)
+        try oldStore.create()
+        let format = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
+        let image = format.image { $0.fill(CGRect(x: 0, y: 0, width: 16, height: 16)) }
+        var oldItem = try oldStore.append(data: XCTUnwrap(image.pngData()), suggestedName: "old.png").items[0]
+        oldItem.confirmedRecord = ScoreRecord(chartID: 44, score: 10_000_950, updatedAt: 10, pure: 1000, shinyPure: 950, far: 0, lost: 0, cleared: true)
+        oldItem.status = .confirmed
+        _ = try oldStore.saveItem(oldItem)
+        let frozen = try oldStore.freezeConfirmation()
+        let resumed = try OcrBatchSession(root: oldDirectory, databaseURL: app.scoresDatabaseURL)
+        _ = try await resumed.confirm(songs: [song])
+        _ = try await resumed.confirm(songs: [song])
+        try app.refreshLocalState()
+        XCTAssertEqual(app.records[44]?.highScore.clearType, .clear)
+        XCTAssertEqual(app.records[44]?.bestClear, bestClear)
+        XCTAssertEqual(try ScoreStore(databaseURL: app.scoresDatabaseURL).batchReceipt(id: frozen.receiptID)?.contentFingerprint, frozen.contentFingerprint)
     }
 
     @MainActor

@@ -125,6 +125,17 @@ final class OcrSummaryConfirmationTests: XCTestCase {
         let inferred = try result("window.auto({...sample,ocrLabels:{},judgmentCandidates:[],ocrClear:window.clear([],[])},sample.chart)")
         let missing = try fused(inferred).reviewSummary(songs: [song])
         XCTAssertTrue(Set([OcrReviewIssue.missing(.far), .missing(.lost), .clear]).isSubset(of: Set(missing.issues)))
+        let noBadge = try result("window.auto({...sample,ocrLabels:sample,ocrScores:[9981902],judgmentCandidates:[sample],ocrClear:window.clear([],[])},sample.chart)")
+        let proof = try fused(noBadge)
+        XCTAssertEqual(try OcrReading.read(json: proof.toJson()).reviewSummary(songs: [song]).play?.clearType, .fullRecall)
+        for absent in ["scores", "pure", "shinyPure", "fars", "losts"] {
+            var incomplete = noBadge
+            var observed = try XCTUnwrap(noBadge["observations"] as? [String: Any])
+            if ["scores", "fars", "losts"].contains(absent) { observed[absent] = [Int]() }
+            else { observed.removeValue(forKey: absent) }
+            incomplete["observations"] = observed
+            XCTAssertTrue(try fused(incomplete).reviewSummary(songs: [song]).issues.contains(.clear), absent)
+        }
         let conflict = try result("window.auto({...sample,ocrLabels:{shinyPure:771},judgmentCandidates:[sample],ocrClear:window.clear([],['FULL RECALL'])},sample.chart)")
         XCTAssertTrue(try fused(conflict).reviewSummary(songs: [song]).issues.contains(.shinyPure))
 

@@ -210,7 +210,7 @@ public final class ScoreStore {
             chartID: chart.id, score: score, updatedAt: updatedAt, pure: judgments?.pure,
             shinyPure: judgments?.shinyPure, far: judgments?.far, lost: judgments?.lost, cleared: cleared,
             clearType: clearType
-        ), chart: chart)
+        ), chart: chart, inferFromEnteredJudgments: true)
         try addValidatedPlay(play, chartID: chart.id, source: source, historyTimestamp: historyTimestamp)
     }
 
@@ -446,7 +446,7 @@ public final class ScoreStore {
         left.targetScore == right.targetScore && left.targetGrade == right.targetGrade && left.targetRating == right.targetRating
     }
 
-    private static func validatedPlay(_ record: ScoreRecord, chart: Chart) throws -> ScorePlay {
+    private static func validatedPlay(_ record: ScoreRecord, chart: Chart, inferFromEnteredJudgments: Bool = false) throws -> ScorePlay {
         guard record.chartID == chart.id, record.alternateClear == nil else { throw StoreError.invalidBatch }
         let maximum = try maximumScore(chart)
         guard (0...maximum).contains(record.score) else { throw StoreError.scoreOutOfRange(maximum: maximum) }
@@ -464,7 +464,7 @@ public final class ScoreStore {
         guard JudgmentRange.from(notes: chart.notes, far: judgments.far, lost: judgments.lost)?.fromScore(record.score) == judgments else {
             throw StoreError.inconsistentJudgments
         }
-        guard record.clearType == nil, record.cleared != false, judgments.lost == 0 else { return record.highScore }
+        guard inferFromEnteredJudgments, record.clearType == nil, record.cleared != false, judgments.lost == 0 else { return record.highScore }
         return ScorePlay(score: record.score, updatedAt: record.updatedAt, pure: judgments.pure, shinyPure: judgments.shinyPure,
                          far: judgments.far, lost: judgments.lost, clearType: judgments.far == 0 ? .pureMemory : .fullRecall)
     }

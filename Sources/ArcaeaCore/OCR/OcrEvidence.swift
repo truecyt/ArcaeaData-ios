@@ -33,6 +33,15 @@ public struct OcrFallbackObservations: Equatable, Codable, Sendable {
     let chartIDs: [Int]
     let truncated: Bool?
 
+    func uniquelyConfirms(score: Int, judgments: Judgments, notes: Int) -> Bool {
+        guard truncated != true, pure == judgments.pure, shinyPure == judgments.shinyPure,
+              [scores, fars, losts].allSatisfy({ (1...64).contains($0.count) }),
+              scores.count * fars.count * losts.count <= 32_768 else { return false }
+        let solutions = OcrCandidateFusion.solutions(notes: notes, scores: Array(Set(scores)), fars: Array(Set(fars)),
+            losts: Array(Set(losts)), observations: self)
+        return solutions.count == 1 && solutions.first?.0 == score && solutions.first?.1 == judgments
+    }
+
     func numbers(_ field: OcrRegionKind) -> [Int] {
         switch field {
         case .score: return scores
@@ -226,7 +235,7 @@ public enum OcrCandidateFusion {
         issues = issues.filter { seen.insert($0).inserted }
         let evidence = OcrReviewEvidence(engine: "Apple Vision + Tesseract WASM", regions: nativeEvidence.regions,
             candidates: nativeEvidence.candidates, reviewFields: reviewFields, reasons: issues.map(\.description),
-            isSufficient: machineChecked, blockingIssues: issues)
+            isSufficient: machineChecked, blockingIssues: issues, observations: raw)
         let clear = fallback.cleared ?? native.cleared
         return OcrReading(chart: selectedChart, score: observed(.score), pure: base.pure, shinyPure: base.shinyPure,
             far: observed(.far), lost: observed(.lost), cleared: clear, clearType: base.clearType ?? other.clearType,
@@ -249,7 +258,7 @@ public enum OcrCandidateFusion {
         return remaining.count == 1 ? remaining.first : nil
     }
 
-    private static func solutions(notes: Int?, scores: [Int], fars: [Int], losts: [Int],
+    fileprivate static func solutions(notes: Int?, scores: [Int], fars: [Int], losts: [Int],
                                   observations: OcrFallbackObservations? = nil) -> [(Int, Judgments)] {
         guard let notes else { return [] }
         var viable: [(Int, Judgments)] = []

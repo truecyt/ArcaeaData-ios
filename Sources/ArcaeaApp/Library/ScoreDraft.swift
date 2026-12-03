@@ -56,6 +56,7 @@ struct ScoreDraft: Equatable {
         case shinyScoreMismatch
         case storedJudgmentsNeedReview
         case clearConflict
+        case partialScoreChange
 
         var errorDescription: String? {
             switch self {
@@ -78,6 +79,7 @@ struct ScoreDraft: Equatable {
             case .storedJudgmentsNeedReview:
                 return "原判定与当前谱面不一致。请核对并修改判定，或按判定回填分数。"
             case .clearConflict: return "通关标签与 Far / Lost 不一致，请核对本局。"
+            case .partialScoreChange: return "原局只记录了部分判定。改分时请补全并核对 Far、Lost 及大 Pure。"
             }
         }
     }
@@ -115,7 +117,7 @@ struct ScoreDraft: Equatable {
         self.init(record: play?.localScore, notes: notes)
         if let play {
             clearStatus = ClearStatus(type: play.clearType)
-            if play.localScore.judgments == nil {
+            if play.localScore.judgments == nil, [play.pure, play.shinyPure, play.far, play.lost].contains(where: { $0 != nil }) {
                 originalPartial = play
                 far = play.far.map(String.init) ?? ""
                 lost = play.lost.map(String.init) ?? ""
@@ -191,13 +193,15 @@ struct ScoreDraft: Equatable {
     }
 
     func validatedPlay(updatedAt: Int64 = ScoreStore.currentTimestamp()) throws -> ScorePlay {
-        if let originalPartial, far == (originalPartial.far.map(String.init) ?? ""),
-           lost == (originalPartial.lost.map(String.init) ?? ""), shinyPure == (originalPartial.shinyPure.map(String.init) ?? "") {
-            return ScorePlay(score: try scoreValue(), updatedAt: updatedAt, pure: originalPartial.pure, shinyPure: originalPartial.shinyPure,
+        if let originalPartial, far.trimmed == (originalPartial.far.map(String.init) ?? ""),
+           lost.trimmed == (originalPartial.lost.map(String.init) ?? ""), shinyPure.trimmed == (originalPartial.shinyPure.map(String.init) ?? "") {
+            guard try scoreValue() == originalPartial.score else { throw ValidationError.partialScoreChange }
+            return ScorePlay(score: originalPartial.score, updatedAt: updatedAt, pure: originalPartial.pure, shinyPure: originalPartial.shinyPure,
                 far: originalPartial.far, lost: originalPartial.lost, clearType: clearStatus.type)
         }
         let value = try validatedScore()
         let judgments = value.judgments
+        if originalPartial != nil, judgments == nil { throw ValidationError.incompleteJudgments }
         var type = clearStatus.type
         if clearStatus == .automatic, let judgments, judgments.lost == 0 { type = judgments.far == 0 ? .pureMemory : .fullRecall }
         if let judgments, ((type == .pureMemory && judgments.far != 0) || (type == .fullRecall && judgments.far == 0) ||

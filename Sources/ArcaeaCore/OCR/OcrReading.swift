@@ -106,7 +106,7 @@ public struct OcrReading: Equatable, Sendable {
               let score, let far, let lost,
               let judgments = JudgmentRange.from(notes: localChart.notes, far: far, lost: lost)?.fromScore(score),
               judgments.pure == pure, judgments.shinyPure == shinyPure else { return nil }
-        return LocalScore(value: score, judgments: judgments, cleared: cleared,
+        return LocalScore(value: score, judgments: judgments, cleared: resolvedClearType(notes: localChart.notes).cleared,
                           updatedAt: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
@@ -130,9 +130,12 @@ public struct OcrReading: Equatable, Sendable {
 
     public func resolvedClearType(notes: Int) -> ClearType {
         if let clearType { return clearType }
-        guard cleared == true, chart?.notes == notes, let far, let lost, lost == 0, let score,
+        guard cleared != false, chart?.notes == notes, let far, let lost, lost == 0, let score,
+              let evidence, evidence.blockingIssues == [], let raw = evidence.observations,
+              raw.chartIDs.isEmpty || chart?.sequence.map(raw.chartIDs.contains) == true,
               let verified = JudgmentRange.from(notes: notes, far: far, lost: lost)?.fromScore(score),
-              pure == verified.pure, shinyPure == verified.shinyPure else { return ClearType(cleared: cleared) }
+              pure.map({ $0 == verified.pure }) != false, shinyPure.map({ $0 == verified.shinyPure }) != false,
+              raw.uniquelyConfirms(score: score, judgments: verified, notes: notes) else { return ClearType(cleared: cleared) }
         return far == 0 ? .pureMemory : .fullRecall
     }
 
@@ -156,14 +159,15 @@ public struct OcrReading: Equatable, Sendable {
         if score == nil { issues.append(.missing(.score)) }
         if far == nil { issues.append(.missing(.far)) }
         if lost == nil { issues.append(.missing(.lost)) }
-        if cleared == nil, !issues.contains(.clearConflict) { issues.append(.clear) }
+        let type = match.map { resolvedClearType(notes: $0.chart.notes) } ?? clearType ?? ClearType(cleared: cleared)
+        if type == .unknown, !issues.contains(.clearConflict) { issues.append(.clear) }
         if issues.isEmpty, evidence?.blockingIssues == nil, verified == nil { issues.append(.legacy) }
         var seen = Set<OcrReviewIssue>()
         issues = issues.filter { seen.insert($0).inserted }
         let value: ScorePlay?
-        if issues.isEmpty, let score, let judgments, let match, cleared != nil {
+        if issues.isEmpty, let score, let judgments {
             value = ScorePlay(score: score, updatedAt: Int64(Date().timeIntervalSince1970 * 1000), pure: judgments.pure,
-                shinyPure: judgments.shinyPure, far: judgments.far, lost: judgments.lost, clearType: resolvedClearType(notes: match.chart.notes))
+                shinyPure: judgments.shinyPure, far: judgments.far, lost: judgments.lost, clearType: type)
         } else { value = nil }
         return ReviewSummary(match: match, play: value, issues: issues, systemVerified: value != nil && verified != nil)
     }

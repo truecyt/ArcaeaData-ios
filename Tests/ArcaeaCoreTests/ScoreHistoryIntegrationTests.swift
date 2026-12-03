@@ -342,6 +342,13 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         var draft = ScoreDraft(play: previous, notes: chart.notes)
         XCTAssertEqual(draft.clearStatus, .unknown)
         draft.clearStatus = .cleared
+        var impossible = draft
+        impossible.score = "1"
+        XCTAssertThrowsError(try ScoreEditorSheet(song: song, chart: chart, record: previous).saveDraft(impossible, to: app))
+        XCTAssertEqual(app.records[chart.id]?.highScore, previous)
+        var scoreOnly = ScoreDraft(play: ScorePlay(score: 9_980_950, updatedAt: 55, clearType: .unknown), notes: chart.notes)
+        scoreOnly.score = "1"
+        XCTAssertEqual(try scoreOnly.validatedPlay().score, 1)
         try ScoreEditorSheet(song: song, chart: chart, record: previous).saveDraft(draft, to: app)
         let corrected = try XCTUnwrap(app.records[chart.id]?.highScore)
         XCTAssertEqual(corrected.pure, 997)

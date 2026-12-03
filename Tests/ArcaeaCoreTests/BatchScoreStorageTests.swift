@@ -6,7 +6,7 @@ final class BatchScoreStorageTests: XCTestCase {
     func testIndependentWinnersSurviveBothOrdersBackupUndoAndStaleCorrection() throws {
         let chart = Chart(id: 44, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 1_000, version: "1", variant: nil)
         let high = ScoreRecord(chartID: chart.id, score: 9_980_950, updatedAt: 11, pure: 997, shinyPure: 950, far: 2, lost: 1, cleared: true)
-        let full = ScoreRecord(chartID: chart.id, score: 9_970_950, updatedAt: 12, pure: 994, shinyPure: 950, far: 6, lost: 0, cleared: true)
+        let full = ScoreRecord(chartID: chart.id, score: 9_970_950, updatedAt: 12, pure: 994, shinyPure: 950, far: 6, lost: 0, clearType: .fullRecall)
         let expectedFull = ScorePlay(score: full.score, updatedAt: 12, pure: 994, shinyPure: 950, far: 6, lost: 0, clearType: .fullRecall)
         for order in [[high, full], [full, high]] {
             let url = try temporaryURL()
@@ -81,7 +81,8 @@ final class BatchScoreStorageTests: XCTestCase {
         let first = candidate(1, 10_000_007, pure: 100, shiny: 7, far: 0, lost: 0, cleared: nil)
         let result = try commit(store, candidates: [candidate(1, 9_000_000, cleared: true), first, candidate(1, 10_000_007, cleared: true), candidate(2, 9_900_000), candidate(2, 9_800_000)], historyTimestamp: 5)
         XCTAssertEqual(result.snapshot.scores[1]?.judgments, Judgments(pure: 100, shinyPure: 7, far: 0, lost: 0))
-        XCTAssertEqual(result.snapshot.scores[1]?.cleared, true)
+        XCTAssertNil(result.snapshot.scores[1]?.cleared)
+        XCTAssertEqual(result.snapshot.records[1]?.bestClear.clearType, .clear)
         XCTAssertEqual(result.snapshot.scores[2]?.value, 9_900_000)
         XCTAssertEqual(result.snapshot.scores[999]?.value, 10)
         XCTAssertEqual(result.receipt.summary, ScoreChangeSummary(added: 1, modified: 1, deleted: 0))
@@ -196,7 +197,7 @@ final class BatchScoreStorageTests: XCTestCase {
         _ = try commit(store, candidates: [candidate(1, 9_000_000, pure: 90), first, second])
         XCTAssertEqual(try store.allScores()[1]?.judgments, Judgments(pure: 90, shinyPure: 0, far: 0, lost: 10))
         XCTAssertEqual(try store.allScores()[1]?.cleared, false)
-        XCTAssertEqual(try store.readState().records[1]?.bestClear.clearType, .fullRecall)
+        XCTAssertEqual(try store.readState().records[1]?.bestClear.clearType, .clear)
         let noOp = try commit(store, candidates: [second])
         XCTAssertNil(noOp.receipt.historyID)
         XCTAssertEqual(noOp.snapshot.scores[1]?.judgments, Judgments(pure: 90, shinyPure: 0, far: 0, lost: 10))

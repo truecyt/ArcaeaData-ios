@@ -120,7 +120,7 @@ struct OcrBatchInlineInspector: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("通关状态").font(.subheadline)
             Picker("通关状态", selection: binding(\.clearStatus)) {
-                ForEach(ScoreDraft.ClearStatus.allCases, id: \.self) { value in
+                ForEach(ScoreDraft.ClearStatus.allCases.filter { $0 != .automatic }, id: \.self) { value in
                     Text(value.label).tag(value)
                 }
             }

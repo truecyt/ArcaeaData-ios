@@ -69,7 +69,7 @@ struct ScoreEditorSheet: View {
                     Group {
                         numberField("分数", value: $draft.score, field: .score)
                         Picker("通关状态", selection: $draft.clearStatus) {
-                            ForEach(ScoreDraft.ClearStatus.allCases, id: \.self) { status in
+                            ForEach(ScoreDraft.ClearStatus.allCases.filter { ocrActions == nil || $0 != .automatic }, id: \.self) { status in
                                 Text(status.label).tag(status)
                             }
                         }
