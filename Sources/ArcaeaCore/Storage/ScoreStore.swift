@@ -184,7 +184,7 @@ public final class ScoreStore {
             let before = try scoreRecords()
             var after = Dictionary(uniqueKeysWithValues: before.map { ($0.chartID, $0) })
             for candidate in candidates {
-                let incoming = try Self.validatedPlay(candidate.record, chart: candidate.chart)
+                let incoming = try Self.validatedPlay(candidate.record, chart: candidate.chart, retainingLegacyFailure: candidate.retainingLegacyFailure)
                 let id = candidate.chart.id
                 after[id] = after[id]?.adding(incoming) ?? ScoreRecord(chartID: id, highScore: incoming)
             }
@@ -446,11 +446,13 @@ public final class ScoreStore {
         left.targetScore == right.targetScore && left.targetGrade == right.targetGrade && left.targetRating == right.targetRating
     }
 
-    private static func validatedPlay(_ record: ScoreRecord, chart: Chart, inferFromEnteredJudgments: Bool = false) throws -> ScorePlay {
+    private static func validatedPlay(_ record: ScoreRecord, chart: Chart, inferFromEnteredJudgments: Bool = false,
+                                      retainingLegacyFailure: Bool = false) throws -> ScorePlay {
         guard record.chartID == chart.id, record.alternateClear == nil else { throw StoreError.invalidBatch }
         let maximum = try maximumScore(chart)
         guard (0...maximum).contains(record.score) else { throw StoreError.scoreOutOfRange(maximum: maximum) }
-        guard record.isValid, [record.pure, record.shinyPure, record.far, record.lost].allSatisfy({ ($0 ?? 0) <= chart.notes }) else {
+        guard record.isValid, retainingLegacyFailure || record.highScore.hasReachableClear,
+              [record.pure, record.shinyPure, record.far, record.lost].allSatisfy({ ($0 ?? 0) <= chart.notes }) else {
             throw StoreError.inconsistentJudgments
         }
         let remaining = chart.notes - (record.far ?? 0) - (record.lost ?? 0)

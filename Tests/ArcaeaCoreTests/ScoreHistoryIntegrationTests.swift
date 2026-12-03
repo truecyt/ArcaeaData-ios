@@ -44,29 +44,32 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
         let song = try XCTUnwrap(app.snapshot.songs.first)
         let chart = try XCTUnwrap(song.charts.first)
         var draft = ScoreDraft(record: nil, notes: chart.notes)
-        draft.score = "10000003"
+        let range = try XCTUnwrap(JudgmentRange.from(notes: chart.notes, far: 0, lost: 1))
+        let manualValue = try XCTUnwrap(range.fromShinyPure(3))
+        let correctedValue = try XCTUnwrap(range.fromShinyPure(4))
+        draft.score = String(manualValue)
         draft.far = "0"
-        draft.lost = "0"
+        draft.lost = "1"
         draft.shinyPure = "3"
         draft.clearStatus = .cleared
         let manualEditor = ScoreEditorSheet(song: song, chart: chart, record: nil)
         try manualEditor.saveDraft(draft, to: app)
         let manual = try XCTUnwrap(app.scores[chart.id])
-        XCTAssertEqual(manual.value, 10_000_003)
-        XCTAssertEqual(manual.judgments, Judgments(pure: chart.notes, shinyPure: 3, far: 0, lost: 0))
+        XCTAssertEqual(manual.value, manualValue)
+        XCTAssertEqual(manual.judgments, range.fromScore(manualValue))
         XCTAssertEqual(manual.cleared, true)
         XCTAssertEqual(app.history.first?.source, .manual)
 
         let coordinator = OcrFlowCoordinator(store: app)
         let correctedEditor = ScoreEditorSheet(song: song, chart: chart, record: nil, initialDraft: draft,
             ocrActions: coordinator.scoreEditorActions(chartId: chart.id, reading: nil, reviewTitle: nil))
-        draft.score = "10000004"
+        draft.score = String(correctedValue)
         draft.shinyPure = "4"
         draft.clearStatus = .failed
         try correctedEditor.saveDraft(draft, to: app)
         let corrected = try XCTUnwrap(app.scores[chart.id])
-        XCTAssertEqual(corrected.value, 10_000_004)
-        XCTAssertEqual(corrected.judgments, Judgments(pure: chart.notes, shinyPure: 4, far: 0, lost: 0))
+        XCTAssertEqual(corrected.value, correctedValue)
+        XCTAssertEqual(corrected.judgments, range.fromScore(correctedValue))
         XCTAssertEqual(corrected.cleared, false)
         XCTAssertEqual(app.history.map(\.source), [.ocr, .manual])
         let beforeCorrection = try app.historyDetail(id: XCTUnwrap(app.history.first?.id))

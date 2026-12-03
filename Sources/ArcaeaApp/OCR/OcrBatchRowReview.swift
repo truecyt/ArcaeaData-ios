@@ -27,8 +27,9 @@ struct OcrBatchRowReview {
         let state = item.draft
         let reading = item.reading ?? state?.embeddedReading
         detectedChart = reading?.chart
-        let summary = reading?.reviewSummary(songs: songs)
         let approved = item.confirmedRecord
+        let prior = item.status == .confirmed ? approved : nil
+        let summary = reading?.reviewSummary(songs: songs, previouslyConfirmed: prior)
         let editedID: Int?
         if case let .editScore(chartId, _, _, _, _, _, _, _)? = state { editedID = chartId }
         else { editedID = nil }
@@ -41,7 +42,12 @@ struct OcrBatchRowReview {
         else { input = ScoreDraft(reading: reading, notes: chart?.notes ?? 0) }
         draft = input
 
-        let validated = chart.flatMap { try? Self.validatedRecord(input, chart: $0, updatedAt: approved?.updatedAt) }
+        let validated: ScoreRecord?
+        if let prior, prior.hasLegacyZeroLostFailure, prior.chartID == chart?.id,
+           input.clearStatus == .failed, let value = try? input.validatedScore(), let judgments = value.judgments,
+           value.value == prior.score, judgments == prior.localScore.judgments {
+            validated = prior
+        } else { validated = chart.flatMap { try? Self.validatedRecord(input, chart: $0, updatedAt: approved?.updatedAt) } }
         let matchesSummary = summary?.match?.chart.id == chart?.id && summary?.score?.value == approved?.score &&
             summary?.score?.judgments == approved?.localScore.judgments && summary?.score?.cleared == approved?.cleared &&
             (summary?.play?.clearType == approved?.highScore.clearType || (approved?.clearType == nil && reading?.clearType == nil))
@@ -57,10 +63,11 @@ struct OcrBatchRowReview {
         case .processing: kind = .waiting
         default:
             if editedID != nil || approved != nil {
-                reasons = Self.draftIssues(draft, chart: chart)
                 if validApproval {
+                    reasons = []
                     kind = editedID == nil && matchesSummary && summary?.systemVerified == true ? .systemVerified : .approved
                 } else {
+                    reasons = Self.draftIssues(draft, chart: chart)
                     kind = .needsCorrection
                     if approved != nil && reasons.isEmpty {
                         reasons = summary?.issues ?? []
@@ -103,7 +110,9 @@ struct OcrBatchRowReview {
         catch let error as ScoreDraft.ValidationError {
             switch error {
             case .invalidNotes: issues.append(.notes)
-            case .clearConflict: issues.append(.clearConflict)
+            case .clearConflict:
+                issues.append(.clearConflict)
+                if draft.failedWithZeroLost { issues.append(.conflicting(.lost)) }
             case .shinyScoreMismatch, .invalidShinyPure: issues.append(.shinyPure)
             case .invalidScore, .scoreOutOfRange: issues.append(.conflicting(.score))
             default: issues.append(.formula)

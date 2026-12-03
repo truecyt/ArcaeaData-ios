@@ -67,6 +67,11 @@ final class BatchScoreStorageTests: XCTestCase {
         XCTAssertThrowsError(try commit(store, candidates: [BatchScoreCandidate(chart: chart, record: ScoreRecord(chartID: chart.id, play: impossiblePerfect))]))
         let unreachable = ScorePlay(score: 9_971_000, updatedAt: 4, clearType: .fullRecall)
         XCTAssertThrowsError(try store.addPlay(chart: chart, play: unreachable))
+        let contradictory = ScorePlay(score: full.score, updatedAt: 5, pure: 994, shinyPure: 950, far: 6, lost: 0, clearType: .trackLost)
+        XCTAssertThrowsError(try store.addPlay(chart: chart, play: contradictory))
+        XCTAssertThrowsError(try store.correct(chart: chart, expected: full, replacement: contradictory))
+        XCTAssertThrowsError(try store.save(chart: chart, score: full.score, judgments: contradictory.localScore.judgments, cleared: false, updatedAt: 5))
+        XCTAssertThrowsError(try commit(store, candidates: [BatchScoreCandidate(chart: chart, record: ScoreRecord(chartID: chart.id, play: contradictory))]))
         XCTAssertEqual(try store.readState().records[chart.id]?.bestClear, full)
         XCTAssertEqual(try store.history().count, 1)
         let perfect = ScorePlay(score: 10_000_001, updatedAt: 5, clearType: .pureMemory)
@@ -80,8 +85,8 @@ final class BatchScoreStorageTests: XCTestCase {
         try store.save(chart: chart(1), score: 10_000_007, judgments: nil, cleared: false, updatedAt: 1)
         let first = candidate(1, 10_000_007, pure: 100, shiny: 7, far: 0, lost: 0, cleared: nil)
         let result = try commit(store, candidates: [candidate(1, 9_000_000, cleared: true), first, candidate(1, 10_000_007, cleared: true), candidate(2, 9_900_000), candidate(2, 9_800_000)], historyTimestamp: 5)
-        XCTAssertEqual(result.snapshot.scores[1]?.judgments, Judgments(pure: 100, shinyPure: 7, far: 0, lost: 0))
-        XCTAssertNil(result.snapshot.scores[1]?.cleared)
+        XCTAssertNil(result.snapshot.scores[1]?.judgments)
+        XCTAssertEqual(result.snapshot.scores[1]?.cleared, true)
         XCTAssertEqual(result.snapshot.records[1]?.bestClear.clearType, .clear)
         XCTAssertEqual(result.snapshot.scores[2]?.value, 9_900_000)
         XCTAssertEqual(result.snapshot.scores[999]?.value, 10)
@@ -190,17 +195,22 @@ final class BatchScoreStorageTests: XCTestCase {
         XCTAssertEqual(try first.allScores().keys.sorted(), [1])
     }
 
-    func testStableFirstCompleteJudgmentsWinTiesAndExistingCompleteJudgmentsStay() throws {
-        let store = try ScoreStore(databaseURL: temporaryURL())
-        let first = candidate(1, 9_000_000, pure: 90, shiny: 0, far: 0, lost: 10, cleared: false)
-        let second = candidate(1, 9_000_000, pure: 80, shiny: 0, far: 20, lost: 0, cleared: true)
-        _ = try commit(store, candidates: [candidate(1, 9_000_000, pure: 90), first, second])
-        XCTAssertEqual(try store.allScores()[1]?.judgments, Judgments(pure: 90, shinyPure: 0, far: 0, lost: 10))
-        XCTAssertEqual(try store.allScores()[1]?.cleared, false)
-        XCTAssertEqual(try store.readState().records[1]?.bestClear.clearType, .clear)
-        let noOp = try commit(store, candidates: [second])
-        XCTAssertNil(noOp.receipt.historyID)
-        XCTAssertEqual(noOp.snapshot.scores[1]?.judgments, Judgments(pure: 90, shinyPure: 0, far: 0, lost: 10))
+    func testEqualScoresChooseKnownDetailedHigherClearAndKeepTrueTies() throws {
+        let chart = Chart(id: 44, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 1_000, version: "1", variant: nil)
+        let failed = ScorePlay(score: 9_980_950, updatedAt: 1, pure: 997, shinyPure: 950, far: 2, lost: 1, clearType: .trackLost)
+        let clear = ScorePlay(score: failed.score, updatedAt: 2, pure: 997, shinyPure: 950, far: 2, lost: 1, clearType: .clear)
+        let later = ScorePlay(score: failed.score, updatedAt: 3, pure: 997, shinyPure: 950, far: 2, lost: 1, clearType: .clear)
+        let song = Song(id: 1, title: "Test", artist: "", pack: "", charts: [chart])
+        for order in [[failed, clear], [clear, failed]] {
+            let store = try ScoreStore(databaseURL: temporaryURL())
+            for play in order { try store.addPlay(chart: chart, play: play) }
+            let noOp = try commit(store, candidates: [BatchScoreCandidate(chart: chart, record: ScoreRecord(chartID: chart.id, play: later))])
+            XCTAssertNil(noOp.receipt.historyID)
+            XCTAssertEqual(noOp.snapshot.records[chart.id]?.highScore, clear)
+            XCTAssertEqual(noOp.snapshot.records[chart.id]?.bestClear, clear)
+            let rating = Potential.playRating(constant: chart.constant, score: Int64(clear.score), cleared: true)
+            XCTAssertEqual(LocalBest.from(songs: [song], scores: noOp.snapshot.scores).b50, rating / 50, accuracy: 1e-10)
+        }
     }
 
     func testBatchSnapshotReopenAndHistoryRestoreUseSameBest50Data() throws {

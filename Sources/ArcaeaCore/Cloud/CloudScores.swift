@@ -184,7 +184,7 @@ public enum CloudScores {
                 guard fits(play, notes: chart.notes) else { continue }
                 prior = nil
             }
-            let high = prior.map { play.cloudOutranks($0.highScore) ? play : $0.highScore } ?? play
+            let high = prior.map { play.beatsScore(of: $0.highScore) ? play : $0.highScore } ?? play
             imported[id] = CloudChartPlays(highScore: high, bestClear: bestClear(prior?.bestClear, play))
         }
         var effective: [String: CloudChartPlays] = [:]
@@ -198,7 +198,7 @@ public enum CloudScores {
             guard var high = primary ?? savedBest.flatMap({ $0.clearType == .unknown ? nil : $0 }) else { continue }
             if let primary, let supplement = fields?.highScore {
                 let cleared: Bool? = manual == nil ? true : manual?.cleared
-                if supplement.matches(primary, cleared: cleared), supplement.cloudOutranks(high) { high = supplement }
+                if supplement.matches(primary, cleared: cleared), supplement.beatsScore(of: high) { high = supplement }
             }
             let importedBest = resource == nil && manual != nil ? nil : raw?.bestClear
             let previousBest = clearRecords[id] == nil ? importedBest : fields.flatMap { $0.bestClear ?? importedBest }
@@ -258,12 +258,5 @@ private extension ScorePlay {
         if let far, let otherFar = primary.far, far != otherFar { return false }
         if let lost, let otherLost = primary.lost, lost != otherLost { return false }
         return true
-    }
-
-    func cloudOutranks(_ other: ScorePlay) -> Bool {
-        if score != other.score { return score > other.score }
-        if (clearType == .unknown) != (other.clearType == .unknown) { return clearType != .unknown }
-        if beatsScore(of: other) || other.beatsScore(of: self) { return beatsScore(of: other) }
-        return clearType.priority > other.clearType.priority
     }
 }

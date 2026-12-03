@@ -160,6 +160,8 @@ public final class OcrBatchStore {
         var batch = try editable()
         guard let index = batch.items.firstIndex(where: { $0.id == item.id }) else { throw Failure.invalidItem }
         let previous = batch.items[index]
+        if item.status == .confirmed, item.confirmedRecord != previous.confirmedRecord,
+           item.confirmedRecord?.hasValidExplicitPlays == false { throw Failure.invalidItem }
         guard previous.status != .saved, item.imagePath == previous.imagePath, item.sourcePath == previous.sourcePath,
               item.sourceDigest == previous.sourceDigest, item.imageDigest == previous.imageDigest,
               item.fileName == previous.fileName, item.sourceByteCount == previous.sourceByteCount,
@@ -193,7 +195,7 @@ public final class OcrBatchStore {
               batch.items[index].status == .confirmed || batch.items[index].status == .review else { throw Failure.invalidItem }
         if selected {
             guard batch.items[index].regionsRequireReview != true,
-                  let accepted = record ?? batch.items[index].confirmedRecord, accepted.isValid else { throw Failure.invalidItem }
+                  let accepted = record ?? batch.items[index].confirmedRecord, accepted.hasValidExplicitPlays else { throw Failure.invalidItem }
             batch.items[index].confirmedRecord = accepted
         }
         batch.items[index].status = selected ? .confirmed : .review

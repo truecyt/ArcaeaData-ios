@@ -10,7 +10,46 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
     public let lost: Int?
     public let cleared: Bool?
     public let clearType: ClearType?
-    let alternateClear: ScorePlay?
+    private let storedAlternate: StoredAlternate?
+    var alternateClear: ScorePlay? { storedAlternate?.play }
+
+    private enum CodingKeys: String, CodingKey {
+        case chartID, score, updatedAt, pure, shinyPure, far, lost, cleared, clearType
+        case storedAlternate = "alternateClear"
+    }
+
+    private struct StoredAlternate: Codable, Equatable, Sendable {
+        let score: Int
+        let updatedAt: Int64
+        let pure: Int?
+        let shinyPure: Int?
+        let far: Int?
+        let lost: Int?
+        let clearType: ClearType?
+        let cleared: Bool?
+
+        init(_ play: ScorePlay) {
+            score = play.score
+            updatedAt = play.updatedAt
+            pure = play.pure
+            shinyPure = play.shinyPure
+            far = play.far
+            lost = play.lost
+            let legacyFailure = play.clearType == .trackLost && play.lost == 0
+            clearType = legacyFailure ? nil : play.clearType
+            cleared = legacyFailure ? false : nil
+        }
+
+        var play: ScorePlay {
+            ScorePlay(score: score, updatedAt: updatedAt, pure: pure, shinyPure: shinyPure,
+                      far: far, lost: lost, clearType: clearType ?? ClearType(cleared: cleared))
+        }
+
+        var hasValidLabel: Bool {
+            if let clearType { return cleared == nil || clearType.cleared == cleared }
+            return cleared == false && lost == 0
+        }
+    }
 
     public init(
         chartID: Int, score: Int, updatedAt: Int64, pure: Int? = nil, shinyPure: Int? = nil,
@@ -25,7 +64,7 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
         self.lost = lost
         self.cleared = cleared ?? clearType?.cleared
         self.clearType = clearType
-        alternateClear = nil
+        storedAlternate = nil
     }
 
     public init(chartID: Int, play: ScorePlay) {
@@ -43,7 +82,7 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
         lost = highScore.lost
         cleared = highScore.clearType.cleared
         clearType = highScore.clearType == ClearType(cleared: cleared) ? nil : highScore.clearType
-        alternateClear = bestClear == highScore ? nil : bestClear
+        storedAlternate = bestClear == highScore ? nil : bestClear.map(StoredAlternate.init)
     }
 
     public var highScore: ScorePlay {
@@ -53,6 +92,7 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
 
     public var bestClear: ScorePlay { alternateClear ?? highScore }
     public var localScore: LocalScore { highScore.localScore }
+    public var hasLegacyZeroLostFailure: Bool { clearType == nil && cleared == false && lost == 0 }
 
     public func adding(_ play: ScorePlay) -> ScoreRecord {
         let high = play.beatsScore(of: highScore) ? play : highScore
@@ -62,10 +102,17 @@ public struct ScoreRecord: Codable, Equatable, Sendable {
 
     var isValid: Bool {
         guard highScore.isValid, highScore.clearType.cleared == cleared else { return false }
-        if let alternateClear {
-            return alternateClear.isValid && alternateClear.score <= score && !highScore.beatsClear(of: alternateClear)
+        if let storedAlternate {
+            let alternate = storedAlternate.play
+            return storedAlternate.hasValidLabel && alternate.isValid && alternate.score <= score && !highScore.beatsClear(of: alternate)
         }
         return true
+    }
+
+    var hasValidExplicitPlays: Bool {
+        guard isValid, clearType == nil || highScore.hasReachableClear else { return false }
+        guard let storedAlternate, storedAlternate.clearType != nil else { return true }
+        return storedAlternate.play.hasReachableClear
     }
 }
 
@@ -101,7 +148,7 @@ public struct ScoreBackup: Codable, Equatable, Sendable {
               scores.count <= Self.maximumRecords, plans.count <= Self.maximumRecords,
               Set(scores.map(\.chartID)).count == scores.count,
               Set(plans.map(\.chartID)).count == plans.count,
-              scores.allSatisfy(\.isValid), plans.allSatisfy({ $0.plan.isValid && !$0.plan.isEmpty }) else {
+              scores.allSatisfy(\.hasValidExplicitPlays), plans.allSatisfy({ $0.plan.isValid && !$0.plan.isEmpty }) else {
             throw ScoreStore.StoreError.invalidBackup
         }
     }

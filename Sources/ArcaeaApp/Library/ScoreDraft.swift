@@ -156,6 +156,8 @@ struct ScoreDraft: Equatable {
         ![score, far, lost, shinyPure].allSatisfy { $0.trimmed.isEmpty }
     }
 
+    var failedWithZeroLost: Bool { clearStatus == .failed && Int(lost.trimmed) == 0 }
+
     func judgmentRange() throws -> JudgmentRange? {
         if far.trimmed.isEmpty && lost.trimmed.isEmpty && shinyPure.trimmed.isEmpty { return nil }
         guard !far.trimmed.isEmpty, !lost.trimmed.isEmpty else { throw ValidationError.incompleteJudgments }
@@ -193,6 +195,7 @@ struct ScoreDraft: Equatable {
     }
 
     func validatedPlay(updatedAt: Int64 = ScoreStore.currentTimestamp()) throws -> ScorePlay {
+        if failedWithZeroLost { throw ValidationError.clearConflict }
         let value: ValidatedScore
         if let originalPartial, far.trimmed == (originalPartial.far.map(String.init) ?? ""),
            lost.trimmed == (originalPartial.lost.map(String.init) ?? ""), shinyPure.trimmed == (originalPartial.shinyPure.map(String.init) ?? "") {
@@ -210,6 +213,7 @@ struct ScoreDraft: Equatable {
             value = ValidatedScore(value: score, judgments: judgments, cleared: clearStatus.value)
         } else { value = try validatedScore() }
         let judgments = value.judgments
+        if clearStatus == .failed, judgments?.lost == 0 { throw ValidationError.clearConflict }
         if originalPartial != nil, judgments == nil { throw ValidationError.incompleteJudgments }
         var type = clearStatus.type
         if clearStatus == .automatic, let judgments, judgments.lost == 0 { type = judgments.far == 0 ? .pureMemory : .fullRecall }

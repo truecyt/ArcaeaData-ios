@@ -119,6 +119,15 @@ final class OcrSummaryConfirmationTests: XCTestCase {
         XCTAssertNil(try result("window.clear(['Full Recall'], [])")["clearType"] as? String)
         XCTAssertNil(try result("window.clear([], ['FULL REC'])")["clearType"] as? String)
         XCTAssertTrue(try fused(["clearType": "pureMemory"]).reviewSummary(songs: [song]).issues.contains(.clearConflict))
+        let failed = try fallback(["clear": "failed", "clearType": "trackLost"])
+        XCTAssertNil(failed.verifiedScore(localChart: song.charts[0]))
+        let failedSummary = failed.reviewSummary(songs: [song])
+        XCTAssertNil(failedSummary.play)
+        XCTAssertTrue(Set([OcrReviewIssue.clearConflict, .conflicting(.lost)]).isSubset(of: Set(failedSummary.issues)))
+        var draft = ScoreDraft(reading: failed, notes: 795)
+        XCTAssertThrowsError(try draft.validatedPlay()) { XCTAssertEqual($0 as? ScoreDraft.ValidationError, .clearConflict) }
+        draft.clearStatus = .fullRecall
+        XCTAssertEqual(try draft.validatedPlay().clearType, .fullRecall)
         let nativeClear = OcrCandidateFusion.resolve(candidates: [], regions: [:], songs: [song], cleared: true, clearType: .clear)
         XCTAssertTrue(try fused(["clearType": "fullRecall"], vision: nativeClear).reviewSummary(songs: [song]).issues.contains(.clearConflict))
         XCTAssertTrue(try fused(region).reviewSummary(songs: [song]).issues.contains(.ambiguousNumbers))

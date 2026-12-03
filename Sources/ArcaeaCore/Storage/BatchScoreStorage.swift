@@ -3,10 +3,12 @@ import Foundation
 public struct BatchScoreCandidate: Equatable, Sendable {
     public let chart: Chart
     public let record: ScoreRecord
+    let retainingLegacyFailure: Bool
 
-    public init(chart: Chart, record: ScoreRecord) {
+    public init(chart: Chart, record: ScoreRecord, previouslyConfirmed: Bool = false) {
         self.chart = chart
         self.record = record
+        retainingLegacyFailure = previouslyConfirmed && record.hasLegacyZeroLostFailure
     }
 }
 

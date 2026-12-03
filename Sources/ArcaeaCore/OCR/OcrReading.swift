@@ -99,7 +99,11 @@ public struct OcrReading: Equatable, Sendable {
     }
 
     public func verifiedScore(localChart: Chart) -> LocalScore? {
-        guard !conflictingClear, evidence?.isSufficient != false, evidence?.reviewFields.isEmpty != false,
+        verifiedScore(localChart: localChart, retainingLegacyFailure: false)
+    }
+
+    private func verifiedScore(localChart: Chart, retainingLegacyFailure: Bool) -> LocalScore? {
+        guard !conflictingClear || retainingLegacyFailure, evidence?.isSufficient != false, evidence?.reviewFields.isEmpty != false,
               evidence?.blockingIssues?.isEmpty != false,
               verification == "verified" || verification == "repaired", chart?.notes == localChart.notes,
               chart?.sequence == nil || chart?.sequence == localChart.id,
@@ -118,7 +122,10 @@ public struct OcrReading: Equatable, Sendable {
         public let systemVerified: Bool
     }
 
+    private var failedWithZeroLost: Bool { lost == 0 && (cleared == false || clearType == .trackLost) }
+
     private var conflictingClear: Bool {
+        if failedWithZeroLost { return true }
         guard let clearType else { return false }
         if clearType.cleared != cleared { return true }
         switch clearType {
@@ -139,11 +146,18 @@ public struct OcrReading: Equatable, Sendable {
         return far == 0 ? .pureMemory : .fullRecall
     }
 
-    public func reviewSummary(songs: [Song]) -> ReviewSummary {
+    public func reviewSummary(songs: [Song], previouslyConfirmed: ScoreRecord? = nil) -> ReviewSummary {
         let match = findLocal(songs: songs)
-        let verified = match.flatMap { verifiedScore(localChart: $0.chart) }
+        let retainingLegacyFailure = previouslyConfirmed.map { record in
+            guard record.hasLegacyZeroLostFailure, clearType == nil, cleared == false, lost == 0 else { return false }
+            return record.chartID == match?.chart.id && record.score == score && record.far == far
+        } ?? false
+        let verified = match.flatMap { verifiedScore(localChart: $0.chart, retainingLegacyFailure: retainingLegacyFailure) }
         var issues = evidence?.blockingIssues ?? []
-        if conflictingClear { issues.append(.clearConflict) }
+        if conflictingClear && !retainingLegacyFailure {
+            issues.append(.clearConflict)
+            if failedWithZeroLost { issues.append(.conflicting(.lost)) }
+        }
         var judgments: Judgments?
         if let match {
             if chart?.notes != match.chart.notes { issues.append(.notes) }
@@ -169,7 +183,7 @@ public struct OcrReading: Equatable, Sendable {
             value = ScorePlay(score: score, updatedAt: Int64(Date().timeIntervalSince1970 * 1000), pure: judgments.pure,
                 shinyPure: judgments.shinyPure, far: judgments.far, lost: judgments.lost, clearType: type)
         } else { value = nil }
-        return ReviewSummary(match: match, play: value, issues: issues, systemVerified: value != nil && verified != nil)
+        return ReviewSummary(match: match, play: value, issues: issues, systemVerified: value != nil && verified != nil && !retainingLegacyFailure)
     }
 
     func number(for field: OcrRegionKind) -> Int? {

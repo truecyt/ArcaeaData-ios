@@ -80,7 +80,7 @@ actor OcrBatchSession {
         let charts = Dictionary(uniqueKeysWithValues: songs.flatMap(\.charts).map { ($0.id, $0) })
         let candidates = try submission.records.map { record in
             guard let chart = charts[record.chartID] else { throw OcrBatchStore.Failure.invalidItem }
-            return BatchScoreCandidate(chart: chart, record: record)
+            return BatchScoreCandidate(chart: chart, record: record, previouslyConfirmed: true)
         }
         _ = try scores.commitBatch(id: submission.receiptID, contentFingerprint: submission.contentFingerprint,
                                    candidates: candidates)

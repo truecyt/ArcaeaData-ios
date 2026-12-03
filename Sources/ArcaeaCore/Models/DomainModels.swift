@@ -183,13 +183,41 @@ public struct ScorePlay: Codable, Equatable, Sendable {
         return true
     }
 
-    private var completeness: Int {
-        [pure, shinyPure, far, lost].compactMap { $0 }.count + (clearType == .unknown ? 0 : 1)
+    var hasReachableClear: Bool {
+        guard isValid else { return false }
+        switch clearType {
+        case .trackLost: return lost != 0
+        case .pureMemory:
+            guard score >= 10_000_000 else { return false }
+            let bonus = score - 10_000_000
+            return shinyPure.map { $0 == bonus } != false && pure.map { $0 > 0 && $0 >= bonus } != false
+        case .fullRecall:
+            guard score >= 5_000_000, far != 0 else { return false }
+            if let shinyPure, !(5_000_000..<10_000_000).contains(score - shinyPure) { return false }
+            if let pure, let far {
+                let (notes, overflow) = pure.addingReportingOverflow(far)
+                guard !overflow, let judgments = JudgmentRange.from(notes: notes, far: far, lost: 0)?.fromScore(score) else { return false }
+                return shinyPure.map { $0 == judgments.shinyPure } != false
+            }
+            if let pure {
+                let (minimumNotes, overflow) = pure.addingReportingOverflow(1)
+                guard !overflow, let range = JudgmentRange.from(notes: minimumNotes, far: 1, lost: 0) else { return false }
+                return score <= range.scores.lowerBound + (shinyPure ?? pure)
+            }
+            return true
+        case .unknown, .clear: return true
+        }
+    }
+
+    private var judgmentCount: Int {
+        [pure, shinyPure, far, lost].compactMap { $0 }.count
     }
 
     func beatsScore(of other: ScorePlay) -> Bool {
         if score != other.score { return score > other.score }
-        return completeness > other.completeness
+        if (clearType == .unknown) != (other.clearType == .unknown) { return clearType != .unknown }
+        if judgmentCount != other.judgmentCount { return judgmentCount > other.judgmentCount }
+        return clearType.priority > other.clearType.priority
     }
 
     func beatsClear(of other: ScorePlay) -> Bool {

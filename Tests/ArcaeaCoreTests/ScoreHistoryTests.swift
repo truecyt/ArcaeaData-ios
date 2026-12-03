@@ -39,6 +39,7 @@ final class ScoreHistoryTests: XCTestCase {
                 pure INTEGER, shiny_pure INTEGER, far INTEGER, lost INTEGER, cleared INTEGER DEFAULT 1)
             """)
         try database.execute("INSERT INTO scores VALUES (999999, 10000999, 123, 999, NULL, NULL, NULL, NULL)")
+        try database.execute("INSERT INTO scores VALUES (44, 9970950, 124, 994, 950, 6, 0, 0)")
         try database.execute("PRAGMA user_version = 3")
         do {
             let store = try ScoreStore(databaseURL: url)
@@ -46,13 +47,22 @@ final class ScoreHistoryTests: XCTestCase {
             let preview = try store.previewRestore(historyID: XCTUnwrap(try store.history().first?.id))
             try store.restore(preview)
             let backup = try store.decodeBackup(store.encodeBackup())
-            XCTAssertEqual(backup.scores.first?.pure, 999)
-            XCTAssertNil(backup.scores.first?.shinyPure)
+            let unknown = backup.scores.first { $0.chartID == 999999 }
+            XCTAssertEqual(unknown?.pure, 999)
+            XCTAssertNil(unknown?.shinyPure)
+            let old = try XCTUnwrap(backup.scores.first { $0.chartID == 44 }).highScore
+            XCTAssertEqual(old.clearType, .trackLost)
+            let chart = Chart(id: 44, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 1_000, version: "1", variant: nil)
+            try store.addPlay(chart: chart, play: ScorePlay(score: 10_000_000, updatedAt: 2, clearType: .unknown))
+            let both = try store.encodeBackup()
+            try store.delete(chartId: 44)
+            try store.restoreBackup(store.previewBackupRestore(data: both))
+            XCTAssertEqual(try store.readState().records[44]?.bestClear, old)
         }
         let reopened = try ScoreStore(databaseURL: url)
         XCTAssertEqual(try reopened.allScores()[999999]?.value, 10_000_999)
         XCTAssertNil(try reopened.allScores()[999999]?.cleared)
-        XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [999])
+        XCTAssertEqual(try database.query("SELECT pure FROM scores WHERE chart_id = 999999") { $0.int("pure") }, [999])
         XCTAssertEqual(try database.userVersion, 6)
     }
 
@@ -107,10 +117,10 @@ final class ScoreHistoryTests: XCTestCase {
 
     func testSameScoreWithChangedClearOrJudgmentsCreatesHistory() throws {
         let store = try ScoreStore(databaseURL: temporaryURL())
-        try store.save(chart: chart(1), score: 10_000_100, judgments: nil, cleared: nil, updatedAt: 1)
-        try store.save(chart: chart(1), score: 10_000_100, judgments: nil, cleared: false, updatedAt: 2)
-        let judgments = Judgments(pure: 100, shinyPure: 100, far: 0, lost: 0)
-        try store.save(chart: chart(1), score: 10_000_100, judgments: judgments, cleared: false, updatedAt: 3)
+        try store.save(chart: chart(1), score: 9_900_099, judgments: nil, cleared: nil, updatedAt: 1)
+        try store.save(chart: chart(1), score: 9_900_099, judgments: nil, cleared: false, updatedAt: 2)
+        let judgments = Judgments(pure: 99, shinyPure: 99, far: 0, lost: 1)
+        try store.save(chart: chart(1), score: 9_900_099, judgments: judgments, cleared: false, updatedAt: 3)
         XCTAssertEqual(try store.history().count, 3)
         XCTAssertEqual(try store.history().first?.summary.modified, 1)
     }
@@ -267,6 +277,29 @@ final class ScoreHistoryTests: XCTestCase {
         object["plans"] = [plan, plan]
         XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
         object["plans"] = []
+        object["schemaVersion"] = 2
+        let invalidPlays: [[String: Any]] = [
+            ["score": 9_970_950, "clearType": "pureMemory"],
+            ["score": 10_000_001, "clearType": "pureMemory", "shinyPure": 2],
+            ["score": 10_000_010, "clearType": "pureMemory", "pure": 9],
+            ["score": 4_999_999, "clearType": "fullRecall"],
+            ["score": 9_970_950, "clearType": "fullRecall", "far": 0],
+            ["score": 10_000_001, "clearType": "fullRecall", "shinyPure": 1],
+            ["score": 9_970_950, "clearType": "fullRecall", "pure": 994, "shinyPure": 951, "far": 6],
+            ["score": 9_970_950, "clearType": "trackLost", "lost": 0],
+        ]
+        for play in invalidPlays {
+            var high = play
+            high["chartID"] = 44
+            high["updatedAt"] = 1
+            high["cleared"] = play["clearType"] as? String != "trackLost"
+            object["scores"] = [high]
+            XCTAssertThrowsError(try store.previewBackupRestore(data: JSONSerialization.data(withJSONObject: object)), "\(play)")
+            var alternate = play
+            alternate["updatedAt"] = 1
+            object["scores"] = [["chartID": 44, "score": 10_000_999, "updatedAt": 2, "alternateClear": alternate] as [String: Any]]
+            XCTAssertThrowsError(try store.previewBackupRestore(data: JSONSerialization.data(withJSONObject: object)), "\(play)")
+        }
         object["scores"] = (0...ScoreBackup.maximumRecords).map { ["chartID": $0, "score": 0, "updatedAt": 0] }
         XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
         XCTAssertThrowsError(try store.decodeBackup(Data(repeating: 32, count: ScoreBackup.maximumBytes + 1)))
