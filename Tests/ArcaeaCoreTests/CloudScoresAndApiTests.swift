@@ -389,7 +389,8 @@ final class CloudScoresAndApiTests: XCTestCase {
         let api = makeAPI()
         let session = try makeSession()
         let catalog = CloudCatalog(version: "catalog", charts: [auxesia: chart(auxesia, notes: 1_000)])
-        func fetch(primary: [String: Any], supplement: [String: Any], scoreRevision: Int = 12) async throws -> CloudResponse {
+        func fetch(primary: [String: Any], supplement: [String: Any], scoreRevision: Int = 12,
+                   deviceCatalog: CloudCatalog? = nil) async throws -> CloudResponse {
             CloudMockURLProtocol.server.install { request in
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.token)
@@ -406,7 +407,7 @@ final class CloudScoresAndApiTests: XCTestCase {
                 default: return CloudReply(500)
                 }
             }
-            return try await api.fetchBest(session: session, catalog: catalog)
+            return try await api.fetchBest(session: session, catalog: deviceCatalog ?? catalog)
         }
         let primary = high.filter { $0.key != "clearType" }.merging(["cleared": true]) { first, _ in first }
         let read = try await fetch(primary: primary, supplement: high)
@@ -426,17 +427,25 @@ final class CloudScoresAndApiTests: XCTestCase {
         let stale = try await fetch(primary: primary, supplement: high, scoreRevision: 13)
         XCTAssertTrue(stale.plays.isEmpty)
         XCTAssertNotNil(stale.detailNotice)
+        let oldCatalog = CloudCatalog(version: "old", charts: [auxesia: chart(auxesia, notes: 999)])
+        let newer = try await fetch(primary: primary, supplement: high, deviceCatalog: oldCatalog)
+        XCTAssertEqual(newer.best, read.best)
+        XCTAssertEqual(newer.catalogVersion, "catalog")
+        XCTAssertTrue(newer.plays.isEmpty)
+        XCTAssertTrue(newer.detailNotice?.contains("曲库版本") == true)
     }
 
     func testClearRecordAuthorizationAndMalformedResponsesAreNotLegacyFallbacks() async throws {
         let api = makeAPI(), catalog = try makeCatalog(), session = try makeSession()
-        for status in [401, 403, 200] {
+        let excessive: [String: Any] = ["score": 9_970_950, "clearType": "fullRecall", "far": 100_001]
+        let cases: [(Int, Any)] = [(401, NSNull()), (403, NSNull()), (200, NSNull()), (200, excessive)]
+        for (status, bestClear) in cases {
             CloudMockURLProtocol.server.install { request in
                 switch request.url?.lastPathComponent {
-                case "b50": return CloudReply(200, json: ["revision": 12, "catalogVersion": catalog.version, "b50": [
+                case "b50": return CloudReply(200, json: ["revision": 12, "catalogVersion": "newer", "b50": [
                     "entries": [], "calculated": 0, "unavailable": 0, "unmatched": 0, "estimated": true]])
                 case "clear-records": return CloudReply(status, json: ["revision": 1, "clearRecords": ["schemaVersion": 1,
-                    "charts": [self.auxesia: ["bestClear": NSNull()]]]])
+                    "charts": [self.auxesia: ["bestClear": bestClear]]]])
                 default: return CloudReply(500)
                 }
             }

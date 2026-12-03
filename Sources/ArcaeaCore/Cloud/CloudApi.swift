@@ -97,18 +97,22 @@ public actor CloudApi {
                   response.b50.calculated >= 0, response.b50.unavailable >= 0, response.b50.unmatched >= 0 else {
                 throw CloudError.invalidResponse
             }
-            guard let clears = try await fetchClearRecords(path: path, session: session, catalog: catalog) else {
+            let matchingCatalog = response.catalogVersion == catalog.version ? catalog : nil
+            guard let clears = try await fetchClearRecords(path: path, session: session, catalog: matchingCatalog) else {
                 return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50, detailNotice: unsupported)
             }
             let scoreData = try await request(api: session.api, endpoint: path + "/scores", token: session.token)
             let scores = try decode(StandardScores.self, data: scoreData)
             guard (0...PracticeSnapshot.maximumRevision).contains(scores.revision), scores.scores.schemaVersion == 1 else { throw CloudError.invalidResponse }
-            let resolved = CloudScores.resolve(charts: catalog.charts, records: scores.scores.records,
-                                               overrides: scores.scores.overrides, clearRecords: clears.charts)
-            guard response.revision == scores.revision, response.catalogVersion == catalog.version,
-                  response.b50.entries == resolved.best.entries else {
+            guard let matchingCatalog else {
                 return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50,
-                                     detailNotice: "网页排名的成绩、通关纪录或曲库版本与本次明细不一致。请更新曲库或刷新后查看两局。")
+                                     detailNotice: "网页与设备的曲库版本不同。当前显示网页排名，更新设备曲库后可查看两局明细。")
+            }
+            let resolved = CloudScores.resolve(charts: matchingCatalog.charts, records: scores.scores.records,
+                                               overrides: scores.scores.overrides, clearRecords: clears.charts)
+            guard response.revision == scores.revision, response.b50.entries == resolved.best.entries else {
+                return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50,
+                                     detailNotice: "网页排名的成绩或通关纪录与本次明细不一致。请刷新后查看两局。")
             }
             return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50,
                                  clearRevision: clears.revision, plays: resolved.plays)
@@ -132,7 +136,7 @@ public actor CloudApi {
                              clearRevision: clears?.revision, plays: resolved.plays, detailNotice: clears == nil ? unsupported : nil)
     }
 
-    private func fetchClearRecords(path: String, session: CloudSession, catalog: CloudCatalog) async throws -> CloudClearSnapshot? {
+    private func fetchClearRecords(path: String, session: CloudSession, catalog: CloudCatalog?) async throws -> CloudClearSnapshot? {
         do {
             let data = try await request(api: session.api, endpoint: path + "/clear-records", token: session.token)
             return try CloudClearSnapshot.read(data, session: session, catalog: catalog)

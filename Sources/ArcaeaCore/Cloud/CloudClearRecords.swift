@@ -9,7 +9,7 @@ struct CloudClearSnapshot {
     let revision: Int64
     let charts: [String: CloudClearFields?]
 
-    static func read(_ data: Data, session: CloudSession, catalog: CloudCatalog) throws -> Self {
+    static func read(_ data: Data, session: CloudSession, catalog: CloudCatalog?) throws -> Self {
         let byteLimit = 8 * 1_024 * 1_024
         guard let root = try JSONDecoder().decode(PracticeJSON.self, from: data).object,
               let revision = root["revision"]?.safeInteger else { throw CloudError.invalidResponse }
@@ -49,7 +49,7 @@ struct CloudClearSnapshot {
             guard let fields = entry.object, !fields.isEmpty, Set(fields.keys).isSubset(of: ["highScore", "bestClear"]) else {
                 throw CloudError.invalidResponse
             }
-            let notes = catalog.charts[id]?.notes
+            let notes = catalog?.charts[id]?.notes
             charts[id] = try CloudClearFields(highScore: fields["highScore"].map { try play($0, notes: notes) },
                                               bestClear: fields["bestClear"].map { try play($0, notes: notes) })
         }
@@ -62,7 +62,7 @@ struct CloudClearSnapshot {
               var type = ClearType(rawValue: label) else { throw CloudError.invalidResponse }
         func count(_ name: String) throws -> Int? {
             guard let field = fields[name] else { return nil }
-            guard let count = field.safeInteger else { throw CloudError.invalidResponse }
+            guard let count = field.safeInteger, count <= 100_000 else { throw CloudError.invalidResponse }
             return Int(count)
         }
         let score = Int(value)
