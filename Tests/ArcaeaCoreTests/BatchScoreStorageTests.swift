@@ -56,6 +56,24 @@ final class BatchScoreStorageTests: XCTestCase {
         XCTAssertThrowsError(try store.addPlay(chart: chart, play: ScorePlay(score: 10, updatedAt: 4, lost: 1, clearType: .pureMemory)))
     }
 
+    func testExplicitClearLabelsRequireReachableScoresAndPreserveMissingJudgments() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        let chart = Chart(id: 44, songId: 1, difficulty: .ftr, level: "9", constant: 9, notes: 1_000, version: "1", variant: nil)
+        let full = ScorePlay(score: 9_970_950, updatedAt: 1, clearType: .fullRecall)
+        try store.addPlay(chart: chart, play: full)
+        let impossibleFull = ScorePlay(score: 9_000_000, updatedAt: 2, far: 6, clearType: .fullRecall)
+        XCTAssertThrowsError(try store.correct(chart: chart, expected: full, replacement: impossibleFull))
+        let impossiblePerfect = ScorePlay(score: 10_000_000, updatedAt: 3, shinyPure: 1, clearType: .pureMemory)
+        XCTAssertThrowsError(try commit(store, candidates: [BatchScoreCandidate(chart: chart, record: ScoreRecord(chartID: chart.id, play: impossiblePerfect))]))
+        let unreachable = ScorePlay(score: 9_971_000, updatedAt: 4, clearType: .fullRecall)
+        XCTAssertThrowsError(try store.addPlay(chart: chart, play: unreachable))
+        XCTAssertEqual(try store.readState().records[chart.id]?.bestClear, full)
+        XCTAssertEqual(try store.history().count, 1)
+        let perfect = ScorePlay(score: 10_000_001, updatedAt: 5, clearType: .pureMemory)
+        try store.addPlay(chart: chart, play: perfect)
+        XCTAssertEqual(try store.readState().records[chart.id]?.bestClear, perfect)
+    }
+
     func testHighestScoreStableTieJudgmentsClearAndUnknownRowsSurvive() throws {
         let store = try ScoreStore(databaseURL: temporaryURL())
         try store.save(chart: chart(999), score: 10, judgments: nil, cleared: nil, updatedAt: 1)

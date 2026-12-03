@@ -456,11 +456,8 @@ public final class ScoreStore {
         let remaining = chart.notes - (record.far ?? 0) - (record.lost ?? 0)
         guard (record.pure ?? record.shinyPure ?? 0) <= remaining else { throw StoreError.inconsistentJudgments }
         if let pure = record.pure, record.far != nil, record.lost != nil, pure != remaining { throw StoreError.inconsistentJudgments }
-        if record.clearType == .pureMemory {
-            guard JudgmentRange.from(notes: chart.notes, far: 0, lost: 0)?.scores.contains(record.score) == true,
-                  record.pure.map({ $0 == chart.notes }) ?? true else { throw StoreError.inconsistentJudgments }
-        }
-        if record.clearType == .fullRecall, let pure = record.pure, let far = record.far, pure != chart.notes - far {
+        if let type = record.clearType, type == .pureMemory || type == .fullRecall,
+           !canReachRecallScore(record, notes: chart.notes, type: type) {
             throw StoreError.inconsistentJudgments
         }
         guard let judgments = record.localScore.judgments else { return record.highScore }
@@ -470,6 +467,24 @@ public final class ScoreStore {
         guard record.clearType == nil, record.cleared != false, judgments.lost == 0 else { return record.highScore }
         return ScorePlay(score: record.score, updatedAt: record.updatedAt, pure: judgments.pure, shinyPure: judgments.shinyPure,
                          far: judgments.far, lost: judgments.lost, clearType: judgments.far == 0 ? .pureMemory : .fullRecall)
+    }
+
+    private static func canReachRecallScore(_ record: ScoreRecord, notes: Int, type: ClearType) -> Bool {
+        let fixedPure = type == .pureMemory ? notes : record.pure ?? record.far.map { notes - $0 }
+        var leastPure = fixedPure ?? record.shinyPure ?? 0
+        var mostPure = fixedPure ?? (notes - 1)
+        guard leastPure <= mostPure else { return false }
+        while leastPure < mostPure {
+            let middle = leastPure + (mostPure - leastPure) / 2
+            guard let range = JudgmentRange.from(notes: notes, far: notes - middle, lost: 0) else { return false }
+            let maximum = range.scores.lowerBound + (record.shinyPure ?? middle)
+            if maximum < record.score { leastPure = middle + 1 } else { mostPure = middle }
+        }
+        let far = notes - leastPure
+        guard type != .fullRecall || far > 0,
+              let judgments = JudgmentRange.from(notes: notes, far: far, lost: 0)?.fromScore(record.score) else { return false }
+        return (record.pure ?? judgments.pure) == judgments.pure && (record.shinyPure ?? judgments.shinyPure) == judgments.shinyPure
+            && (record.far ?? judgments.far) == judgments.far && (record.lost ?? judgments.lost) == judgments.lost
     }
 
     private func scoreRecords() throws -> [ScoreRecord] {
