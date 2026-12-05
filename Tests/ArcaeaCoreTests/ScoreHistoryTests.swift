@@ -3,6 +3,46 @@ import XCTest
 @testable import ArcaeaCore
 
 final class ScoreHistoryTests: XCTestCase {
+    func testHistoricalClearPreservesUnknownScoreInBackupDeleteUndoAndKnownPlayMerge() throws {
+        let url = try temporaryURL()
+        let store = try ScoreStore(databaseURL: url)
+        let high = ScoreRecord(chartID: 1, score: 9_100_000, updatedAt: 1, cleared: false)
+        let historical = HistoricalClear(clearType: .fullRecall)
+        let backup = ScoreBackup(scores: [high], plans: [], historicalClears: [1: historical, 2: historical])
+        let data = try JSONEncoder().encode(backup)
+        XCTAssertEqual(backup.schemaVersion, 3)
+        XCTAssertEqual(ScoreBackup(scores: [high], plans: []).schemaVersion, 2)
+        let preview = try store.previewBackupRestore(data: data)
+        XCTAssertEqual(preview.diff.summary, ScoreChangeSummary(added: 2, modified: 0, deleted: 0))
+        try store.restoreBackup(preview)
+        let reopened = try ScoreStore(databaseURL: url)
+        let state = try reopened.readState()
+        XCTAssertEqual(state.records[1]?.highScore.clearType, .trackLost)
+        XCTAssertNil(state.scores[2])
+        XCTAssertEqual(state.historicalClears, [1: historical, 2: historical])
+        XCTAssertEqual(try reopened.decodeBackup(reopened.encodeBackup()).historicalClears, state.historicalClears)
+        try reopened.delete(chartId: 2)
+        let undo = try reopened.previewRestore(historyID: XCTUnwrap(try reopened.history().first?.id))
+        XCTAssertEqual(undo.diff.historicalChanges.map(\.chartID), [2])
+        XCTAssertEqual(undo.diff.summary.added, 1)
+        try reopened.restore(undo)
+        try reopened.save(chart: chart(1), score: 9_950_000, judgments: nil, cleared: true,
+                          updatedAt: 2, clearType: .fullRecall)
+        XCTAssertEqual(try reopened.readState().historicalClears, [2: historical])
+        XCTAssertEqual(try reopened.readState().records[1]?.bestClear.score, 9_950_000)
+    }
+
+    func testHistoricalClearWireRequiresExplicitNullAndFalse() throws {
+        let clear = HistoricalClear(clearType: .pureMemory)
+        let encoded = try PracticeJSON.read(JSONEncoder().encode(clear))
+        XCTAssertEqual(encoded, .object(["score": .null, "scoreKnown": .bool(false), "clearType": .string("pureMemory")]))
+        for invalid in [#"{"scoreKnown":false,"clearType":"clear"}"#, #"{"score":null,"clearType":"clear"}"#,
+                        #"{"score":0,"scoreKnown":false,"clearType":"clear"}"#, #"{"score":null,"scoreKnown":true,"clearType":"clear"}"#,
+                        #"{"score":null,"scoreKnown":false,"clearType":"clear","lost":0}"#] {
+            XCTAssertThrowsError(try JSONDecoder().decode(HistoricalClear.self, from: Data(invalid.utf8)))
+        }
+    }
+
     func testHistoryStoresBeforeStateSourcesSummariesAndEmptyRestore() throws {
         let store = try ScoreStore(databaseURL: temporaryURL())
         try save(store, id: 1, score: 9_000_000, time: 100)
@@ -63,7 +103,7 @@ final class ScoreHistoryTests: XCTestCase {
         XCTAssertEqual(try reopened.allScores()[999999]?.value, 10_000_999)
         XCTAssertNil(try reopened.allScores()[999999]?.cleared)
         XCTAssertEqual(try database.query("SELECT pure FROM scores WHERE chart_id = 999999") { $0.int("pure") }, [999])
-        XCTAssertEqual(try database.userVersion, 6)
+        XCTAssertEqual(try database.userVersion, 7)
     }
 
     func testStaleScorePreviewRejectedButIndependentPlanEditSurvivesNormalRestore() throws {
@@ -258,6 +298,8 @@ final class ScoreHistoryTests: XCTestCase {
         let store = try ScoreStore(databaseURL: temporaryURL())
         let original = try store.encodeBackup()
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        object["schemaVersion"] = 4
+        XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
         object["schemaVersion"] = 3
         XCTAssertThrowsError(try store.decodeBackup(JSONSerialization.data(withJSONObject: object)))
         object["schemaVersion"] = 1

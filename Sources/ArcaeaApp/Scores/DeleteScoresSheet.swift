@@ -6,7 +6,7 @@ struct ScoreDeletionSearch {
     struct Match: Identifiable {
         let song: Song
         let chart: Chart
-        let record: LocalScore
+        let record: LocalScore?
 
         var id: Int { chart.id }
     }
@@ -14,16 +14,15 @@ struct ScoreDeletionSearch {
     let matches: [Match]
     let unavailableIDs: [Int]
 
-    init(songs: [Song], scores: [Int: LocalScore], query: String) {
+    init(songs: [Song], scores: [Int: LocalScore], historicalClears: [Int: HistoricalClear] = [:], query: String) {
         let needle = Self.normalize(query)
         let exactID = needle.first == "#" ? Int(needle.dropFirst()) : Int(needle)
-        var unavailable = Set(scores.keys)
+        var unavailable = Set(scores.keys).union(historicalClears.keys)
         matches = songs.flatMap { song in
             song.charts.compactMap { chart -> Match? in
-                guard let record = scores[chart.id] else { return nil }
-                unavailable.remove(chart.id)
+                guard unavailable.remove(chart.id) != nil else { return nil }
                 guard Self.chartMatches(chart, in: song, needle: needle, exactID: exactID) else { return nil }
-                return Match(song: song, chart: chart, record: record)
+                return Match(song: song, chart: chart, record: scores[chart.id])
             }
         }
         unavailableIDs = unavailable.filter { needle.isEmpty || $0 == exactID }.sorted()
@@ -55,11 +54,11 @@ struct DeleteScoresSheet: View {
     @State private var deletionPrompt: ScoreDeletionPrompt?
 
     var body: some View {
-        let search = ScoreDeletionSearch(songs: store.snapshot.songs, scores: store.scores, query: query)
+        let search = ScoreDeletionSearch(songs: store.snapshot.songs, scores: store.scores, historicalClears: store.historicalClears, query: query)
         NavigationStack {
             List {
                 if search.matches.isEmpty && search.unavailableIDs.isEmpty {
-                    Text(store.scores.isEmpty ? "暂无本地成绩" : "未找到符合条件的成绩")
+                    Text(store.scores.isEmpty && store.historicalClears.isEmpty ? "暂无本地成绩" : "未找到符合条件的成绩")
                         .foregroundStyle(Ink.color(Ink.muted))
                         .listRowBackground(Ink.color(Ink.surface))
                 }
@@ -74,7 +73,7 @@ struct DeleteScoresSheet: View {
                             Text(item.chart.difficultyLabel)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(item.chart.difficulty.color)
-                            Text("谱面编号 \(String(item.chart.id)) · \(formattedScore(item.record.value))")
+                            Text("谱面编号 \(String(item.chart.id)) · \(ScoreDeletionPrompt.scoreText(item.record))")
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(Ink.color(Ink.muted))
                         }
@@ -83,15 +82,13 @@ struct DeleteScoresSheet: View {
                 if !search.unavailableIDs.isEmpty {
                     Section {
                         ForEach(search.unavailableIDs, id: \.self) { id in
-                            if let record = store.scores[id] {
-                                deletionRow(ScoreDeletionPrompt(chartID: id, record: record)) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text("谱面 #\(String(id))")
-                                            .font(.headline)
-                                        Text("当前分数 \(formattedScore(record.value))")
-                                            .font(.subheadline.monospacedDigit())
-                                            .foregroundStyle(Ink.color(Ink.muted))
-                                    }
+                            deletionRow(ScoreDeletionPrompt(chartID: id, record: store.scores[id])) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("谱面 #\(String(id))")
+                                        .font(.headline)
+                                    Text(ScoreDeletionPrompt.scoreText(store.scores[id]))
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(Ink.color(Ink.muted))
                                 }
                             }
                         }

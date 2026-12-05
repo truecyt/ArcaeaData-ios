@@ -134,7 +134,7 @@ public enum ClearType: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    var priority: Int {
+    public var priority: Int {
         switch self {
         case .unknown: return 0
         case .trackLost: return 1
@@ -142,6 +142,43 @@ public enum ClearType: String, CaseIterable, Codable, Sendable {
         case .fullRecall: return 3
         case .pureMemory: return 4
         }
+    }
+}
+
+public struct HistoricalClear: Codable, Equatable, Sendable {
+    public let clearType: ClearType
+    public var score: Int? { nil }
+    public var scoreKnown: Bool { false }
+
+    public init(clearType: ClearType) {
+        self.clearType = clearType
+    }
+
+    public init(from decoder: Decoder) throws {
+        guard let clear = try Self(wireValue: PracticeJSON(from: decoder)) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid historical clear"))
+        }
+        self = clear
+    }
+
+    init?(wireValue: PracticeJSON) {
+        guard let fields = wireValue.object, fields.count == 3, fields["score"] == .null, fields["scoreKnown"] == .bool(false),
+              case let .string(rawType)? = fields["clearType"], let type = ClearType(rawValue: rawType) else { return nil }
+        clearType = type
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try PracticeJSON.object(["score": .null, "scoreKnown": .bool(false), "clearType": .string(clearType.rawValue)]).encode(to: encoder)
+    }
+
+    static func preferred(_ clears: [Int: HistoricalClear], over records: [ScoreRecord]) -> [Int: HistoricalClear] {
+        var result = clears.filter { $0.value.clearType != .unknown }
+        for record in records {
+            if let clear = result[record.chartID], clear.clearType.priority <= record.bestClear.clearType.priority {
+                result.removeValue(forKey: record.chartID)
+            }
+        }
+        return result
     }
 }
 

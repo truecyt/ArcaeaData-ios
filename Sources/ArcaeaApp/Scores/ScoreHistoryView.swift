@@ -239,6 +239,17 @@ private struct ScoreRestoreReview: View {
                     }
                 }
             }
+            if !request.diff.historicalChanges.isEmpty {
+                Section("分数未知的历史通关变更") {
+                    ForEach(request.diff.historicalChanges, id: \.chartID) { change in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(chartTitle(change.chartID)).font(.headline)
+                            Text("当前：\(change.before?.clearType.displayName ?? "无此记录")")
+                            Text("恢复后：\(change.after?.clearType.displayName ?? "无此记录")")
+                        }
+                    }
+                }
+            }
             if request.restoresPlans && !request.changedPlanIDs.isEmpty {
                 Section("收藏与目标变更 \(request.changedPlanIDs.count)") {
                     ForEach(request.changedPlanIDs, id: \.self) { chartID in
@@ -278,11 +289,11 @@ private struct ScoreRestoreReview: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(Ink.color(Ink.muted))
             Text(chartTitle(record.chartID)).font(.headline)
-            ScorePlayView(title: record.highScore == record.bestClear ? "最高分那局 · 最佳通关那局" : "最高分那局", play: record.highScore)
+            ScorePlayView(title: "最高分那局", play: record.highScore)
             Text("成绩时间 \(HistoryRecordPresentation.date(record.updatedAt))")
                 .font(.caption).foregroundStyle(Ink.color(Ink.muted))
             if record.highScore != record.bestClear {
-                ScorePlayView(title: "最佳通关那局", play: record.bestClear)
+                ScorePlayView(title: "有分数的最佳通关", play: record.bestClear)
                 Text("成绩时间 \(HistoryRecordPresentation.date(record.bestClear.updatedAt))")
                     .font(.caption).foregroundStyle(Ink.color(Ink.muted))
             }
@@ -348,6 +359,7 @@ enum HistoryRecordPresentation {
         case .manual: return "手动录分"
         case .ocr: return "OCR 保存"
         case .batchOCR: return "批量 OCR 保存"
+        case .st3Import: return "本地 st3 导入"
         case .delete: return "删除成绩"
         case .historyRestore: return "历史恢复"
         case .backupRestore: return "本机备份恢复"

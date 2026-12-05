@@ -199,6 +199,12 @@ struct ChartDetailView: View {
                 if let record = store.records[chart.id] {
                     scoreRecord(record, chart: chart)
                 } else {
+                    if let historical = store.historicalClears[chart.id] {
+                        HistoricalClearView(clear: historical)
+                        Button("删除此谱面纪录", role: .destructive) {
+                            deletionPrompt = ScoreDeletionPrompt(song: currentSong ?? song, chart: chart, record: nil)
+                        }
+                    }
                     editButton(chart, record: nil, title: "录入成绩")
                 }
             }
@@ -208,14 +214,16 @@ struct ChartDetailView: View {
 
     private func scoreRecord(_ record: ScoreRecord, chart: Chart) -> some View {
         let shared = record.highScore == record.bestClear
+        let historical = store.historicalClears[chart.id]
         return VStack(alignment: .leading, spacing: 10) {
-            ScorePlayView(title: shared ? "最高分那局 · 最佳通关那局" : "最高分那局", play: record.highScore)
+            ScorePlayView(title: shared && historical == nil ? "最高分那局 · 最佳通关那局" : "最高分那局", play: record.highScore)
             editButton(chart, record: record.highScore, title: "更正这局最高分纪录")
             if !shared {
                 Divider()
-                ScorePlayView(title: "最佳通关那局", play: record.bestClear)
-                editButton(chart, record: record.bestClear, title: "更正这局最佳通关纪录")
+                ScorePlayView(title: historical == nil ? "最佳通关那局" : "有分数的最佳通关", play: record.bestClear)
+                editButton(chart, record: record.bestClear, title: "更正这局通关纪录")
             }
+            if let historical { HistoricalClearView(clear: historical) }
             Divider()
             editButton(chart, record: nil, title: "新增一局")
             Button("删除此谱面成绩", role: .destructive) {

@@ -3,6 +3,7 @@ import Foundation
 struct CloudClearFields {
     let highScore: ScorePlay?
     let bestClear: ScorePlay?
+    let historicalClear: HistoricalClear?
 }
 
 struct CloudClearSnapshot {
@@ -50,8 +51,13 @@ struct CloudClearSnapshot {
                 throw CloudError.invalidResponse
             }
             let notes = catalog?.charts[id]?.notes
-            charts[id] = try CloudClearFields(highScore: fields["highScore"].map { try play($0, notes: notes) },
-                                              bestClear: fields["bestClear"].map { try play($0, notes: notes) })
+            let high = try fields["highScore"].map { try play($0, notes: notes) }
+            let best = fields["bestClear"]
+            if let best, let historical = HistoricalClear(wireValue: best) {
+                charts[id] = CloudClearFields(highScore: high, bestClear: nil, historicalClear: historical)
+            } else {
+                charts[id] = try CloudClearFields(highScore: high, bestClear: best.map { try play($0, notes: notes) }, historicalClear: nil)
+            }
         }
         return Self(revision: revision, charts: charts)
     }

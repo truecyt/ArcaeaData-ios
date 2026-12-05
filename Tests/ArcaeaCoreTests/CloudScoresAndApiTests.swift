@@ -424,6 +424,9 @@ final class CloudScoresAndApiTests: XCTestCase {
         let failed = try await fetch(primary: ["score": 9_980_950, "cleared": false], supplement: high)
         XCTAssertEqual(failed.plays[auxesia]?.highScore.clearType, .trackLost)
         XCTAssertEqual(failed.plays[auxesia]?.bestClear?.clearType, .fullRecall)
+        let inferred = try await fetch(primary: ["score": 9_980_950, "cleared": true], supplement: [
+            "score": 9_980_950, "clearType": "unknown", "pure": 996, "shinyPure": 950, "far": 4, "lost": 0])
+        XCTAssertEqual(inferred.plays[auxesia]?.highScore.clearType, .fullRecall)
         let stale = try await fetch(primary: primary, supplement: high, scoreRevision: 13)
         XCTAssertTrue(stale.plays.isEmpty)
         XCTAssertNotNil(stale.detailNotice)
@@ -438,7 +441,8 @@ final class CloudScoresAndApiTests: XCTestCase {
     func testClearRecordAuthorizationAndMalformedResponsesAreNotLegacyFallbacks() async throws {
         let api = makeAPI(), catalog = try makeCatalog(), session = try makeSession()
         let excessive: [String: Any] = ["score": 9_970_950, "clearType": "fullRecall", "far": 100_001]
-        let cases: [(Int, Any)] = [(401, NSNull()), (403, NSNull()), (200, NSNull()), (200, excessive)]
+        let conflicting: [String: Any] = ["score": 9_970_950, "clearType": "trackLost", "lost": 0]
+        let cases: [(Int, Any)] = [(401, NSNull()), (403, NSNull()), (200, NSNull()), (200, excessive), (200, conflicting)]
         for (status, bestClear) in cases {
             CloudMockURLProtocol.server.install { request in
                 switch request.url?.lastPathComponent {
@@ -452,6 +456,68 @@ final class CloudScoresAndApiTests: XCTestCase {
             do { _ = try await api.fetchBest(session: session, catalog: catalog); XCTFail("Expected invalid resource or access denial") }
             catch let error as CloudHttpError { XCTAssertEqual(error.status, status) }
             catch let error as CloudError { XCTAssertEqual(status, 200); XCTAssertEqual(error, .invalidResponse) }
+        }
+    }
+
+    func testStandardAndEncryptedHistoricalClearsKeepTheirUnknownScore() async throws {
+        let only = "c-0000000000000001", deleted = "c-0000000000000002"
+        let catalog = CloudCatalog(version: "catalog", charts: [auxesia: chart(auxesia, notes: 1_000), only: chart(only)])
+        let primary: [String: Any] = ["score": 9_980_950, "cleared": false]
+        let scores: [String: Any] = ["schemaVersion": 1, "records": [], "overrides": [auxesia: primary, deleted: NSNull()] as [String: Any]]
+        let historical: [String: Any] = ["score": NSNull(), "scoreKnown": false, "clearType": "fullRecall"]
+        let entry = ["bestClear": historical]
+        let snapshot: [String: Any] = ["schemaVersion": 1, "charts": [auxesia: entry, only: entry, deleted: entry]]
+        let scoreBlob = try encrypt(JSONSerialization.data(withJSONObject: scores))
+        let websiteClearBlob: [String: Any] = ["v": 1, "alg": "AES-256-GCM", "iv": "AGoUr1KfIQDI2hXr", "ciphertext":
+            "NKIYx0PpP5ySu3YG5UgjoumRsbW8bEm9gW8F4nW_N0S08zVT-mrgTpwFCFXuwkh9ytxG6_qhguLYMBV_uiWTm8Dw2hA9UKJfTaYPu6FtyCfyX89HN7K45Xe2pALSVIdHvlEmIB83pN0-AYQnLfrU6QdzMYHQLl-D00-rPnonPMba_gdKjQn9C1bDSU_6Fc92tJSn-iM_YBwVcVcGIRIEqPcBG6Fgo_heLavQAVj-7lzzq9gww3k5YUTKmtXoCyvyIy40yGDG8-M_6870pW5sCteyESnrJwq9mcHwYSaEahhUW2qBm3x9CP6MwfpcibMID85QAB_BDeiuAUfM4aBs_-cwVzCkOJkQpbihrWfHxUgICTysji43Ph0GyAGQjj65BxCikz_MkmWhuI4B6ilp6V-ORLljjM5lGnbsI0iWyDXQLi4-dIn1tg"]
+        for mode in [CloudMode.standard, .e2ee] {
+            CloudMockURLProtocol.server.install { request in
+                switch request.url?.lastPathComponent {
+                case "scores":
+                    return mode == .standard ? CloudReply(200, json: ["revision": 12, "scores": scores])
+                        : CloudReply(200, json: ["revision": 12, "mode": "e2ee", "encrypted": scoreBlob])
+                case "clear-records":
+                    return mode == .standard ? CloudReply(200, json: ["revision": 4, "clearRecords": snapshot])
+                        : CloudReply(200, json: ["revision": 4, "mode": "e2ee", "encrypted": websiteClearBlob])
+                case "b50":
+                    let rating = Potential.playRating(constant: 10, score: 9_980_950, cleared: false)
+                    return CloudReply(200, json: ["revision": 12, "catalogVersion": "catalog", "b50": ["calculated": 1,
+                        "entries": [["chartId": self.auxesia, "score": 9_980_950, "rating": rating, "estimated": false]],
+                        "unavailable": 0, "unmatched": 0, "estimated": true]])
+                default: return CloudReply(500)
+                }
+            }
+            let response = try await makeAPI().fetchBest(session: makeSession(mode: mode), catalog: catalog)
+            XCTAssertEqual(response.clearRevision, 4)
+            XCTAssertEqual(response.best.entries.map(\.chartId), [auxesia])
+            XCTAssertEqual(response.plays[auxesia]?.highScore.clearType, .trackLost)
+            XCTAssertNil(response.plays[auxesia]?.bestClear)
+            XCTAssertEqual(response.historicalClears[auxesia]?.clearType, .fullRecall)
+            XCTAssertEqual(response.historicalClears[only]?.scoreKnown, false)
+            XCTAssertNil(response.historicalClears[only]?.score)
+            XCTAssertNil(response.plays[only])
+            XCTAssertNil(response.historicalClears[deleted])
+        }
+    }
+
+    func testScoreUnknownWireShapeIsExclusiveToBestClear() async throws {
+        let valid: [String: Any] = ["score": NSNull(), "scoreKnown": false, "clearType": "pureMemory"]
+        let malformed: [[String: Any]] = [
+            ["highScore": valid], ["bestClear": valid.filter { $0.key != "score" }],
+            ["bestClear": valid.filter { $0.key != "scoreKnown" }], ["bestClear": valid.merging(["far": 0]) { _, new in new }],
+            ["bestClear": valid.merging(["score": 0]) { _, new in new }], ["bestClear": valid.merging(["scoreKnown": true]) { _, new in new }]
+        ]
+        for entry in malformed {
+            CloudMockURLProtocol.server.install { request in
+                if request.url?.lastPathComponent == "b50" {
+                    return CloudReply(200, json: ["revision": 2, "catalogVersion": "test-v1", "b50": [
+                        "entries": [], "calculated": 0, "unavailable": 0, "unmatched": 0, "estimated": true]])
+                }
+                return CloudReply(200, json: ["revision": 1, "clearRecords": ["schemaVersion": 1, "charts": [self.auxesia: entry]]])
+            }
+            do { _ = try await makeAPI().fetchBest(session: makeSession(), catalog: makeCatalog()); XCTFail("Expected invalid clear record") }
+            catch let error as CloudError { XCTAssertEqual(error, .invalidResponse) }
+            XCTAssertEqual(CloudMockURLProtocol.server.requests.compactMap { $0.url?.lastPathComponent }, ["b50", "clear-records"])
         }
     }
 

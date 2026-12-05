@@ -14,6 +14,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var snapshot = CatalogSnapshot.empty
     private struct CommittedLocalState {
         var records: [Int: ScoreRecord] = [:]
+        var historicalClears: [Int: HistoricalClear] = [:]
         var scores: [Int: LocalScore] = [:]
         var plans: [Int: ChartPlan] = [:]
         var history: [ScoreHistoryVersion] = []
@@ -23,6 +24,7 @@ final class AppStore: ObservableObject {
     @Published private var committedLocalState = CommittedLocalState()
     var scores: [Int: LocalScore] { committedLocalState.scores }
     var records: [Int: ScoreRecord] { committedLocalState.records }
+    var historicalClears: [Int: HistoricalClear] { committedLocalState.historicalClears }
     var plans: [Int: ChartPlan] { committedLocalState.plans }
     var history: [ScoreHistoryVersion] { committedLocalState.history }
     var localBest: LocalBest { committedLocalState.best }
@@ -181,11 +183,30 @@ final class AppStore: ObservableObject {
         try mutateLocalState { try $0.restoreBackup(preview) }
     }
 
+    func previewSt3Import(fileURL: URL) async throws -> St3ImportPreview {
+        let accessed = fileURL.startAccessingSecurityScopedResource()
+        defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
+        let report = try await St3Parser.parse(fileURL: fileURL, catalog: snapshot)
+        try Task.checkCancellation()
+        let url = scoresDatabaseURL
+        return try await Task.detached(priority: .userInitiated) {
+            try ScoreStore(databaseURL: url).previewSt3Import(report)
+        }.value
+    }
+
+    func commitSt3Import(_ preview: St3ImportPreview) async throws {
+        let url = scoresDatabaseURL
+        try await Task.detached(priority: .userInitiated) {
+            try ScoreStore(databaseURL: url).commitSt3Import(preview)
+        }.value
+        try refreshLocalState()
+    }
+
     func refreshLocalState() throws {
         guard let scoreStore else { throw ScoresUnavailable() }
         let state = try scoreStore.readState()
         committedLocalState = CommittedLocalState(
-            records: state.records, scores: state.scores, plans: state.plans, history: state.history,
+            records: state.records, historicalClears: state.historicalClears, scores: state.scores, plans: state.plans, history: state.history,
             best: LocalBest.from(songs: snapshot.songs, scores: state.scores)
         )
         scoresState = .ready

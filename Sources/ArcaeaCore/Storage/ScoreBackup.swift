@@ -135,17 +135,29 @@ public struct ScoreBackup: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let scores: [ScoreRecord]
     public let plans: [ChartPlanRecord]
+    private let storedClears: [Int: HistoricalClear]?
+    public var historicalClears: [Int: HistoricalClear] { storedClears ?? [:] }
 
-    public init(scores: [ScoreRecord], plans: [ChartPlanRecord]) {
+    private enum CodingKeys: String, CodingKey {
+        case format, schemaVersion, scores, plans
+        case storedClears = "historicalClears"
+    }
+
+    public init(scores: [ScoreRecord], plans: [ChartPlanRecord], historicalClears: [Int: HistoricalClear] = [:]) {
         format = Self.formatIdentifier
-        schemaVersion = 2
+        schemaVersion = historicalClears.isEmpty ? 2 : 3
         self.scores = scores
         self.plans = plans
+        storedClears = historicalClears.isEmpty ? nil : historicalClears
     }
 
     func validate() throws {
-        guard format == Self.formatIdentifier, (1...2).contains(schemaVersion),
+        guard format == Self.formatIdentifier, (1...3).contains(schemaVersion),
+              (schemaVersion == 3) == (storedClears != nil),
               scores.count <= Self.maximumRecords, plans.count <= Self.maximumRecords,
+              historicalClears.count <= Self.maximumRecords,
+              Set(scores.map(\.chartID)).union(historicalClears.keys).count <= Self.maximumRecords,
+              HistoricalClear.preferred(historicalClears, over: scores) == historicalClears,
               Set(scores.map(\.chartID)).count == scores.count,
               Set(plans.map(\.chartID)).count == plans.count,
               scores.allSatisfy(\.hasValidExplicitPlays), plans.allSatisfy({ $0.plan.isValid && !$0.plan.isEmpty }) else {

@@ -5,16 +5,20 @@ struct ScoreDeletionPrompt {
     let chartID: Int
     let message: String
 
-    init(song: Song, chart: Chart, record: LocalScore) {
+    init(song: Song, chart: Chart, record: LocalScore?) {
         chartID = chart.id
         var title = chart.displayTitle(in: song)
         if chart.variant != nil { title += "\n归在「\(song.title)」下" }
-        message = "\(title)\n\(chart.difficultyLabel)\n当前分数 \(formattedScore(record.value))"
+        message = "\(title)\n\(chart.difficultyLabel)\n" + Self.scoreText(record)
     }
 
-    init(chartID: Int, record: LocalScore) {
+    init(chartID: Int, record: LocalScore?) {
         self.chartID = chartID
-        message = "谱面 #\(chartID)\n当前曲库未收录\n当前分数 \(formattedScore(record.value))"
+        message = "谱面 #\(chartID)\n当前曲库未收录\n" + Self.scoreText(record)
+    }
+
+    static func scoreText(_ record: LocalScore?) -> String {
+        record.map { "当前分数 \(formattedScore($0.value))" } ?? "仅有历史通关，分数未知"
     }
 }
 

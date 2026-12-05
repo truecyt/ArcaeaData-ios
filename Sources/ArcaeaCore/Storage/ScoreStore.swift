@@ -189,8 +189,7 @@ public final class ScoreStore {
                 after[id] = after[id]?.adding(incoming) ?? ScoreRecord(chartID: id, highScore: incoming)
             }
             let records = after.values.sorted { $0.chartID < $1.chartID }
-            let diff = ScoreHistoryDiff(before: before, after: records)
-            try replaceScores(before: before, after: records, plans: nil, source: .batchOCR, timestamp: historyTimestamp)
+            let diff = try replaceScores(before: before, after: records, plans: nil, source: .batchOCR, timestamp: historyTimestamp)
             let historyID = diff.isEmpty ? nil : try history().first?.id
             let receipt = BatchScoreReceipt(id: id, contentFingerprint: computed, committedAt: historyTimestamp,
                                             historyID: historyID, summary: diff.summary)
@@ -198,6 +197,54 @@ public final class ScoreStore {
             try database.execute("INSERT INTO batch_score_receipts (id, content_fingerprint, receipt) VALUES (?, ?, ?)",
                                  bindings: [.text(id.uuidString), .text(computed), .text(text)])
             return BatchScoreCommit(receipt: receipt, alreadyCommitted: false, snapshot: try currentSnapshot())
+        }
+    }
+
+    public func previewSt3Import(_ report: St3Report) throws -> St3ImportPreview {
+        try database.transaction {
+            let state = try stateRevision()
+            let before = try scoreRecords()
+            let beforeClears = try historicalClears()
+            var records = Dictionary(uniqueKeysWithValues: before.map { ($0.chartID, $0) })
+            var clears = beforeClears
+            var matched = Set<Int>()
+            var rejected = 0
+            var issues = report.issues
+            for row in report.scores {
+                let id = row.chart.id
+                let candidate = ScoreRecord(chartID: id, play: row.play)
+                do {
+                    let play = try Self.validatedPlay(candidate, chart: row.chart,
+                        retainingLegacyFailure: row.play.clearType == .trackLost && row.play.lost == 0)
+                    matched.insert(id)
+                    records[id] = records[id]?.adding(play) ?? ScoreRecord(chartID: id, highScore: play)
+                } catch let error as StoreError {
+                    rejected += 1
+                    if issues.count < 50 { issues.append("谱面 #\(id) 的成绩已跳过。\(error.localizedDescription)") }
+                }
+            }
+            for row in report.clears {
+                let id = row.chart.id
+                matched.insert(id)
+                if row.clearType.priority > (clears[id]?.clearType.priority ?? ClearType.unknown.priority) {
+                    clears[id] = HistoricalClear(clearType: row.clearType)
+                }
+            }
+            let after = records.values.sorted { $0.chartID < $1.chartID }
+            clears = HistoricalClear.preferred(clears, over: after)
+            let summary = ScoreHistoryDiff(before: before, after: after, beforeClears: beforeClears, afterClears: clears).summary
+            return St3ImportPreview(report: report, summary: summary,
+                skippedChartCount: matched.count - summary.added - summary.modified, rejectedScoreCount: rejected,
+                issues: issues, databaseID: state.id, revision: state.scores, records: after, historicalClears: clears)
+        }
+    }
+
+    public func commitSt3Import(_ preview: St3ImportPreview, historyTimestamp: Int64 = ScoreStore.currentTimestamp()) throws {
+        try database.transaction(immediate: true) {
+            let state = try stateRevision()
+            guard state.id == preview.databaseID, state.scores == preview.revision else { throw StoreError.stalePreview }
+            try replaceScores(before: scoreRecords(), after: preview.records, plans: nil, source: .st3Import,
+                              timestamp: historyTimestamp, historicalClears: preview.historicalClears)
         }
     }
 
@@ -251,8 +298,10 @@ public final class ScoreStore {
     ) throws {
         try database.transaction(immediate: true) {
             let before = try scoreRecords()
+            var clears = try historicalClears()
+            clears.removeValue(forKey: chartId)
             try replaceScores(before: before, after: before.filter { $0.chartID != chartId },
-                              plans: nil, source: source, timestamp: historyTimestamp)
+                              plans: nil, source: source, timestamp: historyTimestamp, historicalClears: clears)
         }
     }
 
@@ -315,7 +364,7 @@ public final class ScoreStore {
             guard snapshot.isValid, (snapshot.plans != nil) == version.includesPlans else {
                 throw StoreError.invalidStoredScore
             }
-            return ScoreHistoryDetail(version: version, scores: snapshot.scores, plans: snapshot.plans)
+            return ScoreHistoryDetail(version: version, scores: snapshot.scores, historicalClears: snapshot.historicalClears ?? [:], plans: snapshot.plans)
         }
         guard let detail = rows.first else { throw StoreError.historyNotFound }
         return detail
@@ -329,7 +378,8 @@ public final class ScoreStore {
             return ScoreRestorePreview(
                 historyID: historyID, stateToken: detail.plans == nil ? state.scores : state.all,
                 restoresPlans: detail.plans != nil,
-                diff: ScoreHistoryDiff(before: try scoreRecords(), after: detail.scores),
+                diff: ScoreHistoryDiff(before: try scoreRecords(), after: detail.scores,
+                                       beforeClears: try historicalClears(), afterClears: detail.historicalClears),
                 changedPlanIDs: detail.plans.map { changedPlans(from: currentPlans, to: $0) } ?? [],
                 currentPlans: currentPlans, databaseID: state.id
             )
@@ -346,14 +396,14 @@ public final class ScoreStore {
             let detail = try historyDetail(id: preview.historyID)
             guard (detail.plans != nil) == preview.restoresPlans else { throw StoreError.stalePreview }
             try replaceScores(before: scoreRecords(), after: detail.scores, plans: detail.plans,
-                              source: .historyRestore, timestamp: historyTimestamp)
+                              source: .historyRestore, timestamp: historyTimestamp, historicalClears: detail.historicalClears)
             if detail.plans != nil { try bumpPracticeEpoch() }
         }
     }
 
     public func encodeBackup() throws -> Data {
         try database.transaction {
-            let backup = ScoreBackup(scores: try scoreRecords(), plans: try planRecords())
+            let backup = ScoreBackup(scores: try scoreRecords(), plans: try planRecords(), historicalClears: try historicalClears())
             try backup.validate()
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
@@ -383,7 +433,8 @@ public final class ScoreStore {
             let currentPlans = try allPlans()
             return ScoreBackupRestorePreview(
                 backup: backup, stateToken: state.all,
-                diff: ScoreHistoryDiff(before: try scoreRecords(), after: backup.scores),
+                diff: ScoreHistoryDiff(before: try scoreRecords(), after: backup.scores,
+                                       beforeClears: try historicalClears(), afterClears: backup.historicalClears),
                 currentPlanCount: currentPlans.count, changedPlanIDs: changedPlans(from: currentPlans, to: backup.plans),
                 currentPlans: currentPlans, databaseID: state.id
             )
@@ -398,7 +449,7 @@ public final class ScoreStore {
             let state = try stateRevision()
             guard state.all == preview.stateToken, state.id == preview.databaseID else { throw StoreError.stalePreview }
             try replaceScores(before: scoreRecords(), after: preview.backup.scores, plans: preview.backup.plans,
-                              source: .backupRestore, timestamp: historyTimestamp)
+                              source: .backupRestore, timestamp: historyTimestamp, historicalClears: preview.backup.historicalClears)
             try bumpPracticeEpoch()
         }
     }
@@ -415,7 +466,16 @@ public final class ScoreStore {
 
     private func currentSnapshot() throws -> ScoreStoreSnapshot {
         let records = Dictionary(uniqueKeysWithValues: try scoreRecords().map { ($0.chartID, $0) })
-        return ScoreStoreSnapshot(records: records, scores: records.mapValues(\.localScore), plans: try allPlans(), history: try history())
+        return ScoreStoreSnapshot(records: records, historicalClears: try historicalClears(), scores: records.mapValues(\.localScore), plans: try allPlans(), history: try history())
+    }
+
+    private func historicalClears() throws -> [Int: HistoricalClear] {
+        let entries = try database.query("SELECT chart_id, clear_type FROM historical_clears") { row -> (Int, HistoricalClear) in
+            guard let id = row.int("chart_id"), let rawType = row.string("clear_type"),
+                  let type = ClearType(rawValue: rawType), type != .unknown else { throw StoreError.invalidStoredScore }
+            return (id, HistoricalClear(clearType: type))
+        }
+        return Dictionary(uniqueKeysWithValues: entries)
     }
 
     private func practiceState(identity: PracticeSyncIdentity) throws -> (id: String, epoch: Int64, generation: Int64, baseline: PracticeSyncBaseline?) {
@@ -559,26 +619,37 @@ public final class ScoreStore {
         }
     }
 
-    private func replaceScores(
+    @discardableResult private func replaceScores(
         before: [ScoreRecord], after: [ScoreRecord], plans: [ChartPlanRecord]?,
-        source: ScoreHistorySource, timestamp: Int64
-    ) throws {
-        let diff = ScoreHistoryDiff(before: before, after: after)
+        source: ScoreHistorySource, timestamp: Int64, historicalClears requestedClears: [Int: HistoricalClear]? = nil
+    ) throws -> ScoreHistoryDiff {
+        let oldClears = try historicalClears()
+        let newClears = HistoricalClear.preferred(requestedClears ?? oldClears, over: after)
+        let diff = ScoreHistoryDiff(before: before, after: after, beforeClears: oldClears, afterClears: newClears)
         let planChanges = try plans.map { changedPlans(from: try allPlans(), to: $0) } ?? []
-        guard !diff.isEmpty || !planChanges.isEmpty else { return }
-        let snapshot = StoredScoreHistory(scores: before, plans: try plans.map { _ in try planRecords() })
+        guard !diff.isEmpty || !planChanges.isEmpty else { return diff }
+        let snapshot = StoredScoreHistory(scores: before, plans: try plans.map { _ in try planRecords() }, historicalClears: oldClears.isEmpty ? nil : oldClears)
         let data = try JSONEncoder().encode(snapshot)
         guard let text = String(data: data, encoding: .utf8) else { throw StoreError.invalidStoredScore }
         try database.execute("""
             INSERT INTO score_history (created_at, source, added, modified, deleted, includes_plans, snapshot)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, bindings: [.integer(timestamp), .text(source.rawValue), .integer(Int64(diff.added.count)),
-                             .integer(Int64(diff.modified.count)), .integer(Int64(diff.deleted.count)),
+            """, bindings: [.integer(timestamp), .text(source.rawValue), .integer(Int64(diff.summary.added)),
+                             .integer(Int64(diff.summary.modified)), .integer(Int64(diff.summary.deleted)),
                              .integer(plans == nil ? 0 : 1), .text(text)])
         for record in diff.deleted + diff.modified.map(\.before) {
             try database.execute("DELETE FROM scores WHERE chart_id = ?", bindings: [.integer(Int64(record.chartID))])
         }
         for record in diff.added + diff.modified.map(\.after) { try insertScore(record) }
+        for change in diff.historicalChanges {
+            let id = SQLiteValue.integer(Int64(change.chartID))
+            if let clear = change.after {
+                try database.execute("INSERT OR REPLACE INTO historical_clears (chart_id, clear_type) VALUES (?, ?)",
+                                     bindings: [id, .text(clear.clearType.rawValue)])
+            } else {
+                try database.execute("DELETE FROM historical_clears WHERE chart_id = ?", bindings: [id])
+            }
+        }
         if let plans {
             try database.execute("DELETE FROM chart_plans")
             for plan in plans { try insertPlan(plan) }
@@ -589,6 +660,7 @@ public final class ScoreStore {
         try database.execute("""
             DELETE FROM score_history WHERE id NOT IN (SELECT id FROM score_history ORDER BY id DESC LIMIT ?)
             """, bindings: [.integer(Int64(Self.historyLimit))])
+        return diff
     }
 
     private func insertScore(_ record: ScoreRecord) throws {

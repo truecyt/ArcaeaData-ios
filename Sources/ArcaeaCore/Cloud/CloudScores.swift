@@ -105,15 +105,17 @@ public struct CloudResponse: Equatable, Sendable {
     public let best: CloudBest
     public let clearRevision: Int64?
     public let plays: [String: CloudChartPlays]
+    public let historicalClears: [String: HistoricalClear]
     public let detailNotice: String?
 
     public init(revision: Int64, catalogVersion: String, best: CloudBest, clearRevision: Int64? = nil,
-                plays: [String: CloudChartPlays] = [:], detailNotice: String? = nil) {
+                plays: [String: CloudChartPlays] = [:], historicalClears: [String: HistoricalClear] = [:], detailNotice: String? = nil) {
         self.revision = revision
         self.catalogVersion = catalogVersion
         self.best = best
         self.clearRevision = clearRevision
         self.plays = plays
+        self.historicalClears = historicalClears
         self.detailNotice = detailNotice
     }
 }
@@ -169,7 +171,8 @@ public enum CloudScores {
     }
 
     static func resolve(charts: [String: CloudChart], records: [CloudRecord], overrides: [String: CloudManual?],
-                        clearRecords resource: [String: CloudClearFields?]?) -> (best: CloudBest, plays: [String: CloudChartPlays]) {
+                        clearRecords resource: [String: CloudClearFields?]?)
+        -> (best: CloudBest, plays: [String: CloudChartPlays], historicalClears: [String: HistoricalClear]) {
         let clearRecords = resource ?? [:]
         var imported: [String: CloudChartPlays] = [:]
         var unmatched = 0
@@ -188,6 +191,7 @@ public enum CloudScores {
             imported[id] = CloudChartPlays(highScore: high, bestClear: bestClear(prior?.bestClear, play))
         }
         var effective: [String: CloudChartPlays] = [:]
+        var historicalClears: [String: HistoricalClear] = [:]
         for id in Set(imported.keys).union(overrides.keys).union(clearRecords.keys) {
             if case .some(.none) = overrides[id] { continue }
             let manual = overrides[id] ?? nil
@@ -195,16 +199,21 @@ public enum CloudScores {
             let primary = manual?.play(notes: charts[id]?.notes) ?? raw?.highScore
             let fields = clearRecords[id] ?? nil
             let savedBest = fields?.bestClear
-            guard var high = primary ?? savedBest.flatMap({ $0.clearType == .unknown ? nil : $0 }) else { continue }
+            let historical = fields?.historicalClear
+            guard var high = primary ?? savedBest.flatMap({ $0.clearType == .unknown ? nil : $0 }) else {
+                if let historical, historical.clearType != .unknown { historicalClears[id] = historical }
+                continue
+            }
             if let primary, let supplement = fields?.highScore {
                 let cleared: Bool? = manual == nil ? true : manual?.cleared
                 if supplement.matches(primary, cleared: cleared), supplement.beatsScore(of: high) { high = supplement }
             }
-            let importedBest = resource == nil && manual != nil ? nil : raw?.bestClear
-            let previousBest = clearRecords[id] == nil ? importedBest : fields.flatMap { $0.bestClear ?? importedBest }
-            let best = bestClear(previousBest, high)
+            let hasTombstone = clearRecords[id] != nil && fields == nil
+            let useImportedBest = !hasTombstone && historical == nil && (resource != nil || manual == nil)
+            let best = bestClear(savedBest ?? (useImportedBest ? raw?.bestClear : nil), high)
             if let best, best.score > high.score { high = best }
-            effective[id] = CloudChartPlays(highScore: high, bestClear: best)
+            if let historical, historical.clearType.priority > (best?.clearType.priority ?? 0) { historicalClears[id] = historical }
+            effective[id] = CloudChartPlays(highScore: high, bestClear: historicalClears[id] == nil ? best : nil)
         }
         var unavailable = 0
         var ranked: [CloudEntry] = []
@@ -229,7 +238,7 @@ public enum CloudScores {
         let best = CloudBest(entries: top, potential: top.isEmpty ? nil : Potential.estimate(ratings: top.map(\.rating)),
                          calculated: ranked.count, unavailable: unavailable, unmatched: unmatched,
                          estimated: top.count < 50 || unavailable > 0 || unmatched > 0 || ranked.contains(where: \.estimated))
-        return (best, effective)
+        return (best, effective, historicalClears)
     }
 
     private static func fits(_ play: ScorePlay, notes: Int?) -> Bool {

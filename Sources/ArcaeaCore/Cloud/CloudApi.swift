@@ -115,7 +115,7 @@ public actor CloudApi {
                                      detailNotice: "网页排名的成绩或通关纪录与本次明细不一致。请刷新后查看两局。")
             }
             return CloudResponse(revision: response.revision, catalogVersion: response.catalogVersion, best: response.b50,
-                                 clearRevision: clears.revision, plays: resolved.plays)
+                                 clearRevision: clears.revision, plays: resolved.plays, historicalClears: resolved.historicalClears)
         }
         guard let key = session.key else { throw CloudError.missingKey }
         let data = try await request(api: session.api, endpoint: path + "/scores", token: session.token)
@@ -133,7 +133,8 @@ public actor CloudApi {
         let resolved = CloudScores.resolve(charts: catalog.charts, records: snapshot.records,
                                            overrides: snapshot.overrides, clearRecords: clears?.charts)
         return CloudResponse(revision: response.revision, catalogVersion: catalog.version, best: resolved.best,
-                             clearRevision: clears?.revision, plays: resolved.plays, detailNotice: clears == nil ? unsupported : nil)
+                             clearRevision: clears?.revision, plays: resolved.plays, historicalClears: resolved.historicalClears,
+                             detailNotice: clears == nil ? unsupported : nil)
     }
 
     private func fetchClearRecords(path: String, session: CloudSession, catalog: CloudCatalog?) async throws -> CloudClearSnapshot? {

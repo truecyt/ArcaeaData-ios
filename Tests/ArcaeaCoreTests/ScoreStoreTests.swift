@@ -65,11 +65,11 @@ final class ScoreStoreTests: XCTestCase {
         ])
     }
 
-    func testNewDatabaseUsesVersionSixAndWAL() throws {
+    func testNewDatabaseUsesVersionSevenAndWAL() throws {
         let url = try temporaryDatabaseURL()
         _ = try ScoreStore(databaseURL: url)
         let database = try SQLiteDatabase(path: url.path, readOnly: true)
-        XCTAssertEqual(try database.userVersion, 6)
+        XCTAssertEqual(try database.userVersion, 7)
         XCTAssertEqual(try database.query("PRAGMA journal_mode") { $0.string("journal_mode") }, ["wal"])
     }
 
@@ -89,7 +89,7 @@ final class ScoreStoreTests: XCTestCase {
         XCTAssertEqual(try store.allScores(), [
             1: LocalScore(value: 10_000_100, judgments: nil, cleared: nil, updatedAt: 5_000_000_000),
         ])
-        XCTAssertEqual(try database.userVersion, 6)
+        XCTAssertEqual(try database.userVersion, 7)
         XCTAssertEqual(try database.query("SELECT pure FROM scores") { $0.int("pure") }, [100])
         let judgments = Judgments(pure: 100, shinyPure: 100, far: 0, lost: 0)
         try store.save(chart: makeChart(id: 1), score: 10_000_100, judgments: judgments, cleared: true, updatedAt: 6_000_000_000)
@@ -99,14 +99,14 @@ final class ScoreStoreTests: XCTestCase {
     func testRefusesToDowngradeNewerDatabase() throws {
         let url = try temporaryDatabaseURL()
         let database = try SQLiteDatabase(path: url.path, readOnly: false)
-        try database.execute("PRAGMA user_version = 7")
+        try database.execute("PRAGMA user_version = 8")
 
         XCTAssertThrowsError(try ScoreStore(databaseURL: url))
-        XCTAssertEqual(try database.userVersion, 7)
+        XCTAssertEqual(try database.userVersion, 8)
     }
 
     func testEveryLegacyVersionMigratesWithoutRecreatingVersionFourTables() throws {
-        for version in 0...5 {
+        for version in 0...6 {
             let url = try temporaryDatabaseURL()
             let database = try SQLiteDatabase(path: url.path, readOnly: false)
             try database.execute("""
@@ -137,7 +137,7 @@ final class ScoreStoreTests: XCTestCase {
             }
             let receiptID = UUID()
             let frozenDigest = "836a7739b3408ed94ae75ab3da8e65873ef5567235011671b1f4449fb996c90b"
-            if version == 5 {
+            if version >= 5 {
                 try database.execute("ALTER TABLE local_state ADD COLUMN practice_epoch INTEGER NOT NULL DEFAULT 0")
                 try database.execute("CREATE TABLE practice_sync_baselines (identity TEXT PRIMARY KEY, generation INTEGER NOT NULL, baseline TEXT NOT NULL)")
                 try database.execute("INSERT INTO practice_sync_baselines VALUES ('other-profile', 4, 'retained')")
@@ -147,9 +147,13 @@ final class ScoreStoreTests: XCTestCase {
                     """
                 try database.execute("INSERT INTO batch_score_receipts VALUES (?, ?, ?)", bindings: [.text(receiptID.uuidString), .text(frozenDigest), .text(receipt)])
             }
+            if version == 6 {
+                try database.execute("ALTER TABLE scores ADD COLUMN clear_type TEXT")
+                try database.execute("ALTER TABLE scores ADD COLUMN alternate_clear TEXT")
+            }
             try database.execute("PRAGMA user_version = \(version)")
             let store = try ScoreStore(databaseURL: url)
-            XCTAssertEqual(try database.userVersion, 6)
+            XCTAssertEqual(try database.userVersion, 7)
             XCTAssertEqual(try store.decodeBackup(store.encodeBackup()).scores,
                            [ScoreRecord(chartID: 999999, score: 10_000_100, updatedAt: 5_000_000_000, pure: 100)])
             if version >= 4 {
@@ -159,7 +163,7 @@ final class ScoreStoreTests: XCTestCase {
                 XCTAssertEqual(try database.query("SELECT database_id FROM local_state") { $0.string("database_id") }, ["preserved-database"])
                 XCTAssertEqual(try database.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'fixture_plan_index'") { $0.string("name") }, ["fixture_plan_index"])
             }
-            if version == 5 {
+            if version >= 5 {
                 let old = ScoreRecord(chartID: 1, score: 9_900_000, updatedAt: 2)
                 let repeated = try store.commitBatch(id: receiptID, contentFingerprint: frozenDigest,
                                                      candidates: [BatchScoreCandidate(chart: makeChart(id: 1), record: old)])

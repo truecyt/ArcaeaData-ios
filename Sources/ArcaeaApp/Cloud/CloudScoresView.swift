@@ -139,23 +139,21 @@ struct CloudScoresView: View {
             ForEach(Array(response.best.entries.enumerated()), id: \.offset) { index, entry in
                 Group {
                     if let record = response.plays[entry.chartId] {
-                        DisclosureGroup { playDetails(record) } label: { rankingRow(entry, rank: index + 1) }
+                        DisclosureGroup { playDetails(record, historical: response.historicalClears[entry.chartId]) } label: { rankingRow(entry, rank: index + 1) }
                     } else { rankingRow(entry, rank: index + 1) }
                 }
                 .catalogCard()
                 .cloudListRow()
             }
-            let otherIDs = Set(response.plays.keys).subtracting(response.best.entries.map(\.chartId)).sorted()
+            let otherIDs = Set(response.plays.keys).union(response.historicalClears.keys).subtracting(response.best.entries.map(\.chartId)).sorted()
             if !otherIDs.isEmpty {
                 NavigationLink("其余谱面的单局纪录（\(otherIDs.count)）") {
                     List(otherIDs, id: \.self) { id in
-                        if let plays = response.plays[id] {
-                            DisclosureGroup {
-                                playDetails(plays)
-                            } label: {
-                                if let chart = cloud.catalog?.charts[id] { Text("\(chart.title) · \(chart.difficulty)") }
-                                else { Text(id) }
-                            }
+                        DisclosureGroup {
+                            playDetails(response.plays[id], historical: response.historicalClears[id])
+                        } label: {
+                            if let chart = cloud.catalog?.charts[id] { Text("\(chart.title) · \(chart.difficulty)") }
+                            else { Text(id) }
                         }
                     }
                     .navigationTitle("其余网页纪录")
@@ -197,10 +195,14 @@ struct CloudScoresView: View {
         }
     }
 
-    private func playDetails(_ record: CloudChartPlays) -> some View {
+    private func playDetails(_ record: CloudChartPlays?, historical: HistoricalClear?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScorePlayView(title: record.bestClear == record.highScore ? "最高分与最佳通关（同一局）" : "最高分那局", play: record.highScore)
-            if let best = record.bestClear {
+            if let record {
+                ScorePlayView(title: record.bestClear == record.highScore ? "最高分与最佳通关（同一局）" : "最高分那局", play: record.highScore)
+            }
+            if let historical {
+                HistoricalClearView(clear: historical)
+            } else if let record, let best = record.bestClear {
                 if best != record.highScore { ScorePlayView(title: "最佳通关那局", play: best) }
             } else {
                 Text("尚无已知的最佳通关纪录").font(.subheadline)

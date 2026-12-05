@@ -38,6 +38,10 @@ struct LocalBestView: View {
                     Label("导入结算图", systemImage: "photo.badge.plus")
                 }
                 .bestListRow()
+                NavigationLink { St3ImportView() } label: {
+                    Label("导入本地 st3", systemImage: "square.and.arrow.down")
+                }
+                .bestListRow()
                 Text("Best 50")
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
@@ -54,7 +58,9 @@ struct LocalBestView: View {
                         .bestListRow()
                 }
                 if store.localBest.entries.isEmpty {
-                    Text(store.scores.isEmpty ? "暂无本地成绩，可在谱面详情录入。" : "当前曲库中暂无可排名的成绩。")
+                    Text(store.scores.isEmpty && !store.historicalClears.isEmpty
+                         ? "已保存 \(store.historicalClears.count) 张谱面的历史通关，分数未知，暂无可排名成绩。"
+                         : store.scores.isEmpty ? "暂无本地成绩，可在谱面详情录入。" : "当前曲库中暂无可排名的成绩。")
                         .font(.subheadline)
                         .foregroundStyle(Ink.color(Ink.muted))
                         .catalogCard()
@@ -96,7 +102,7 @@ struct LocalBestView: View {
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
-                if isReady && !store.scores.isEmpty {
+                if isReady && (!store.scores.isEmpty || !store.historicalClears.isEmpty) {
                     Button("删除成绩") { showsDeleteScores = true }
                         .tint(Ink.color(Ink.dangerText))
                 }
@@ -138,7 +144,7 @@ struct LocalBestView: View {
 
     private func rankingRow(_ entry: RankedScore, rank: Int) -> some View {
         NavigationLink(value: entry.chart.id) {
-            BestScoreCard(entry: entry, rank: rank, record: store.records[entry.id])
+            BestScoreCard(entry: entry, rank: rank, record: store.records[entry.id], historical: store.historicalClears[entry.id])
         }
         .bestListRow()
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -194,6 +200,7 @@ private struct BestScoreCard: View {
     let entry: RankedScore
     let rank: Int
     let record: ScoreRecord?
+    let historical: HistoricalClear?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -214,7 +221,7 @@ private struct BestScoreCard: View {
                     .foregroundStyle(entry.chart.difficulty.color)
                 if let record {
                     HStack {
-                        Text(record.highScore == record.bestClear ? "最高分 · 最佳通关" : "最高分那局")
+                        Text(historical == nil && record.highScore == record.bestClear ? "最高分 · 最佳通关" : "最高分那局")
                         ClearBadge(type: record.highScore.clearType)
                     }.font(.subheadline)
                 }
@@ -226,7 +233,9 @@ private struct BestScoreCard: View {
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(Ink.color(Ink.muted))
                 JudgmentLabelsView(judgments: entry.record.judgments)
-                if let record, record.highScore != record.bestClear {
+                if let historical {
+                    HistoricalClearView(clear: historical)
+                } else if let record, record.highScore != record.bestClear {
                     HStack {
                         Text("最佳通关那局")
                         ClearBadge(type: record.bestClear.clearType)

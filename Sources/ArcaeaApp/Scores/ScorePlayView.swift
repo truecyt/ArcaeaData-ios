@@ -36,6 +36,19 @@ struct ClearBadge: View {
     }
 }
 
+struct HistoricalClearView: View {
+    let clear: HistoricalClear
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("历史最佳通关").font(.subheadline.weight(.semibold))
+            ClearBadge(type: clear.clearType)
+            Text("该局分数未知").font(.subheadline)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ScorePlayView: View {
     let title: String
     let play: ScorePlay
