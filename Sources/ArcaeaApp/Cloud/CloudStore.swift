@@ -2,6 +2,18 @@ import ArcaeaCore
 import Foundation
 import SwiftUI
 
+struct ScoreReview {
+    let catalogData: Data
+    let catalog: CloudCatalog
+    let mapping: [Int: String]
+    let baselineURL: URL
+    let previous: CloudScoreBaseline?
+    let original: ScoreBackupRestorePreview
+    let local: [String: CloudScoreChart]
+    let remote: CloudScoreRemote
+    let plan: CloudScorePlan
+}
+
 @MainActor
 final class CloudStore: ObservableObject {
     @Published private var session: CloudSession?
@@ -12,6 +24,10 @@ final class CloudStore: ObservableObject {
     @Published private(set) var requiresPairing = false
     @Published private(set) var isPairing = false
     @Published private(set) var isRefreshing = false
+    @Published private(set) var isSyncingScores = false
+    @Published private(set) var scoreReview: ScoreReview?
+    @Published private(set) var scoreChoices: [String: CloudScoreChoice] = [:]
+    @Published private(set) var scoreMessage: String?
     @Published private(set) var sessionID = UUID()
     @Published private(set) var practicePreview: PracticeSyncPreview?
     @Published private(set) var practicePendingCount = 0
@@ -25,6 +41,11 @@ final class CloudStore: ObservableObject {
     var isBound: Bool { session != nil }
     var mode: CloudMode? { session?.mode }
     var needsKey: Bool { session?.mode == .e2ee && session?.key == nil }
+    var canWriteScores: Bool { session?.canWritePractice == true }
+    var canConfirmScores: Bool {
+        guard let scoreReview, !isSyncingScores, !isRefreshing, !isPairing, !requiresPairing, !needsKey else { return false }
+        return scoreReview.plan.conflicts.allSatisfy { scoreChoices[$0.chartId] != nil }
+    }
     var canWritePractice: Bool { session?.canWritePractice == true && !practiceWriteDenied }
     var canConfirmPractice: Bool {
         guard let preview = practicePreview, isBound, !needsKey, !requiresPairing,
@@ -34,6 +55,7 @@ final class CloudStore: ObservableObject {
     }
 
     private let api: CloudApi
+    private let scoreClient: CloudScoreClient
     private let keychain = KeychainStore()
     private let service: String
     private let account: String
@@ -41,8 +63,10 @@ final class CloudStore: ObservableObject {
     private var operationID = UUID()
     private var practiceOperationID = UUID()
 
-    init(api: CloudApi = CloudApi(), service: String = "dev.chartarchive.arcaea.cloud", account: String = "paired-profile") {
+    init(api: CloudApi = CloudApi(), service: String = "dev.chartarchive.arcaea.cloud", account: String = "paired-profile",
+         scoreClient: CloudScoreClient = CloudScoreClient()) {
         self.api = api
+        self.scoreClient = scoreClient
         self.service = service
         self.account = account
     }
@@ -135,7 +159,7 @@ final class CloudStore: ObservableObject {
     func refresh(catalogData: Data) async {
         guard !Task.isCancelled else { return }
         restore()
-        guard let session, !restoreFailed, !requiresPairing, !needsKey, !isPairing else { return }
+        guard let session, !restoreFailed, !requiresPairing, !needsKey, !isPairing, !isSyncingScores else { return }
         let id = beginOperation()
         isRefreshing = true
         defer { finishOperation(id) }
@@ -182,6 +206,126 @@ final class CloudStore: ObservableObject {
         operationID = UUID()
         isPairing = false
         isRefreshing = false
+        isSyncingScores = false
+        discardScoreReview()
+    }
+
+    func discardScoreReview() {
+        scoreReview = nil
+        scoreChoices = [:]
+        scoreMessage = nil
+    }
+
+    func chooseScore(_ choice: CloudScoreChoice?, chartId: String) {
+        guard !isSyncingScores else { return }
+        scoreChoices[chartId] = choice
+    }
+
+    func chooseAllScores(_ choice: CloudScoreChoice) {
+        guard !isSyncingScores, let scoreReview else { return }
+        scoreChoices = Dictionary(uniqueKeysWithValues: scoreReview.plan.conflicts.map { ($0.chartId, choice) })
+    }
+
+    private func baselineURL(store: AppStore, session: CloudSession) throws -> URL {
+        let identity = PracticeSyncIdentity(session: session)
+        let database = try store.readPracticeSyncState(identity: identity).context.databaseID
+        guard let uuid = UUID(uuidString: database) else { throw CloudError.invalidResponse }
+        return store.scoresDatabaseURL.deletingLastPathComponent()
+            .appendingPathComponent("score-sync-\(uuid.uuidString)-\(session.profileId)-\(session.mode.rawValue).json")
+    }
+
+    func reviewScores(store: AppStore) async {
+        guard !Task.isCancelled, let session, !requiresPairing, !needsKey, !isPairing, !isSyncingScores,
+              store.catalogState == .ready, let data = store.snapshot.webCatalogData else { return }
+        let id = beginOperation()
+        isSyncingScores = true
+        defer { finishOperation(id) }
+        do {
+            let catalog = try CloudCatalog.read(data: data)
+            let mapping = PracticeSync.chartMapping(songs: store.snapshot.songs, catalog: catalog)
+            guard !mapping.isEmpty else { throw CloudError.invalidResponse }
+            let url = try baselineURL(store: store, session: session)
+            let previous: CloudScoreBaseline?
+            do {
+                previous = try JSONDecoder().decode(CloudScoreBaseline.self, from: Data(contentsOf: url))
+            } catch CocoaError.fileReadNoSuchFile {
+                previous = nil
+            }
+            let original = try store.previewBackupRestore(data: store.exportBackup())
+            guard original.diff.isEmpty, original.changedPlanIDs.isEmpty else { throw ScoreStore.StoreError.stalePreview }
+            let local = CloudScoreMerge.localCharts(backup: original.backup, mapping: mapping)
+            let remote = try await scoreClient.fetch(session: session, catalog: catalog, mapping: mapping, previous: previous)
+            guard isCurrent(id) else { return }
+            let plan = CloudScoreMerge.merge(local: local, remote: remote.baseline.charts, baseline: previous,
+                                             catalog: catalog, mapping: mapping)
+            scoreReview = ScoreReview(catalogData: data, catalog: catalog, mapping: mapping, baselineURL: url,
+                                      previous: previous, original: original, local: local, remote: remote, plan: plan)
+        } catch {
+            if isCurrent(id) { scoreError(error) }
+        }
+    }
+
+    func confirmScores(store: AppStore, publish: Bool) async {
+        guard !Task.isCancelled, canConfirmScores, let session, let review = scoreReview,
+              !publish || canWriteScores else { return }
+        let id = operationID
+        isSyncingScores = true
+        errorMessage = nil
+        defer { finishOperation(id) }
+        do {
+            let latest = try await scoreClient.fetch(session: session, catalog: review.catalog, mapping: review.mapping,
+                                                     previous: review.previous)
+            guard isCurrent(id) else { return }
+            guard review.remote.sameRevisions(as: latest) else { throw CloudScoreSyncError.stale }
+            guard store.catalogState == .ready, store.snapshot.webCatalogData == review.catalogData,
+                  try baselineURL(store: store, session: session) == review.baselineURL else {
+                throw ScoreStore.StoreError.stalePreview
+            }
+            let plan = CloudScoreMerge.merge(local: review.local, remote: latest.baseline.charts, baseline: review.previous,
+                                             choices: scoreChoices, catalog: review.catalog, mapping: review.mapping)
+            guard plan.conflicts == review.plan.conflicts else { throw CloudScoreSyncError.stale }
+            let merged = try plan.applying(to: review.original.backup, mapping: review.mapping, timestamp: ScoreStore.currentTimestamp())
+            let preview = try store.previewBackupRestore(data: JSONEncoder().encode(merged))
+            guard preview.stateToken == review.original.stateToken, preview.changedPlanIDs.isEmpty else {
+                throw ScoreStore.StoreError.stalePreview
+            }
+            let accepted: CloudScoreBaseline
+            if publish {
+                accepted = try await scoreClient.publish(plan, against: latest, session: session, catalog: review.catalog)
+            } else {
+                // Pull acknowledges exactly what was read. Local choices still need publishing.
+                accepted = latest.baseline
+            }
+            guard isCurrent(id) else { return }
+            guard store.snapshot.webCatalogData == review.catalogData else { throw ScoreStore.StoreError.stalePreview }
+            if !preview.diff.isEmpty {
+                try store.restoreBackup(preview)
+                cancelPractice()
+                refreshPracticePending(store: store)
+            }
+            try JSONEncoder().encode(accepted).write(to: review.baselineURL, options: [.atomic, .completeFileProtection])
+            discardScoreReview()
+            let summary = preview.diff.summary
+            let action = publish ? "已双向同步" : "已拉取合并"
+            let message = "\(action)。本机新增 \(summary.added) 张，更新 \(summary.modified) 张，删除 \(summary.deleted) 张。"
+            isSyncingScores = false
+            await refresh(catalogData: review.catalogData)
+            if self.session == session, !isSyncingScores, scoreReview == nil { scoreMessage = message }
+        } catch {
+            guard isCurrent(id) else { return }
+            discardScoreReview()
+            scoreError(error)
+        }
+    }
+
+    private func scoreError(_ error: Error) {
+        errorMessage = error.localizedDescription
+        if case let CloudScoreSyncError.partial(cause) = error {
+            if (cause as? CloudHttpError)?.authorizationExpired == true { requiresPairing = true }
+        } else if (error as? CloudHttpError)?.authorizationExpired == true {
+            requiresPairing = true
+        }
+        if requiresPairing { cancelPractice() }
     }
 
     func refreshPracticePending(store: AppStore) {
@@ -346,5 +490,6 @@ final class CloudStore: ObservableObject {
         guard operationID == id else { return }
         isPairing = false
         isRefreshing = false
+        isSyncingScores = false
     }
 }

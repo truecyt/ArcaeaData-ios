@@ -1,12 +1,53 @@
 import Foundation
 
-struct CloudClearFields {
+struct CloudClearFields: Codable, Equatable, Sendable {
     let highScore: ScorePlay?
     let bestClear: ScorePlay?
     let historicalClear: HistoricalClear?
+
+    var json: PracticeJSON {
+        var fields: [String: PracticeJSON] = [:]
+        fields["highScore"] = highScore?.clearJSON
+        fields["bestClear"] = bestClear?.clearJSON
+        if let historicalClear {
+            fields["bestClear"] = .object(["score": .null, "scoreKnown": .bool(false),
+                                           "clearType": .string(historicalClear.clearType.rawValue)])
+        }
+        return .object(fields)
+    }
+
+    func inheriting(_ previous: Self?) -> Self {
+        let hasBest = bestClear != nil || historicalClear != nil
+        return Self(highScore: highScore ?? previous?.highScore,
+                    bestClear: hasBest ? bestClear : previous?.bestClear,
+                    historicalClear: hasBest ? historicalClear : previous?.historicalClear)
+    }
 }
 
-struct CloudClearSnapshot {
+extension ScorePlay {
+    private var scoreFields: [String: PracticeJSON] {
+        var fields: [String: PracticeJSON] = ["score": .number(Decimal(score))]
+        fields["pure"] = pure.map { .number(Decimal($0)) }
+        fields["shinyPure"] = shinyPure.map { .number(Decimal($0)) }
+        fields["far"] = far.map { .number(Decimal($0)) }
+        fields["lost"] = lost.map { .number(Decimal($0)) }
+        return fields
+    }
+
+    var manualJSON: PracticeJSON {
+        var fields = scoreFields
+        fields["cleared"] = clearType.cleared.map(PracticeJSON.bool) ?? .null
+        return .object(fields)
+    }
+
+    var clearJSON: PracticeJSON {
+        var fields = scoreFields
+        fields["clearType"] = .string(clearType.rawValue)
+        return .object(fields)
+    }
+}
+
+struct CloudClearSnapshot: Sendable {
     let revision: Int64
     let charts: [String: CloudClearFields?]
 
@@ -62,7 +103,7 @@ struct CloudClearSnapshot {
         return Self(revision: revision, charts: charts)
     }
 
-    private static func play(_ json: PracticeJSON, notes: Int?) throws -> ScorePlay {
+    static func play(_ json: PracticeJSON, notes: Int?) throws -> ScorePlay {
         guard let fields = json.object, Set(fields.keys).isSubset(of: ["score", "clearType", "pure", "shinyPure", "far", "lost"]),
               let value = fields["score"]?.safeInteger, case let .string(label)? = fields["clearType"],
               var type = ClearType(rawValue: label) else { throw CloudError.invalidResponse }

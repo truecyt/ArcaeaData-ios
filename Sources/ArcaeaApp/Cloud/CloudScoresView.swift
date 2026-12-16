@@ -35,9 +35,9 @@ struct CloudScoresView: View {
                 boundContent
             } else if !cloud.restoreFailed {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("读取网页 Best 50")
+                    Text("同步网页成绩与 Best 50")
                         .font(.title2.bold())
-                    Text("绑定网页档案后，可查看网页成绩排名与估算 PTT。请先在网页创建设备配对码。")
+                    Text("在网页创建设备配对码后，可审阅本机与网页成绩、合并纪录并查看排名。")
                         .foregroundStyle(Ink.color(Ink.muted))
                     Button("绑定网页档案") { showsPairing = true }
                         .buttonStyle(.borderedProminent)
@@ -63,7 +63,7 @@ struct CloudScoresView: View {
                     } label: {
                         Label("刷新", systemImage: "arrow.clockwise")
                     }
-                    .disabled(cloud.isRefreshing || cloud.isPairing || cloud.needsKey || cloud.requiresPairing || store.catalogState != .ready || store.snapshot.webCatalogData == nil)
+                    .disabled(cloud.isRefreshing || cloud.isSyncingScores || cloud.isPairing || cloud.needsKey || cloud.requiresPairing || store.catalogState != .ready || store.snapshot.webCatalogData == nil)
                 }
             }
         }
@@ -74,7 +74,7 @@ struct CloudScoresView: View {
         }
         .onDisappear {
             refreshTask?.cancel()
-            if cloud.isRefreshing { cloud.cancelPending() }
+            if cloud.isRefreshing || cloud.isSyncingScores { cloud.cancelPending() }
         }
         .sheet(isPresented: $showsPairing) {
             CloudPairingSheet(cloud: cloud)
@@ -124,8 +124,13 @@ struct CloudScoresView: View {
             }
             Button("解除绑定", role: .destructive) { showsUnbind = true }
         }
+        .disabled(cloud.isSyncingScores)
+        .buttonStyle(.borderless)
         .catalogCard()
         .cloudListRow()
+        if !cloud.needsKey, !cloud.requiresPairing, store.catalogState == .ready, store.snapshot.webCatalogData != nil {
+            scoreSync
+        }
         if let response = cloud.response {
             summary(response)
                 .catalogCard()
@@ -165,6 +170,114 @@ struct CloudScoresView: View {
                 .foregroundStyle(Ink.color(Ink.muted))
                 .cloudListRow()
         }
+    }
+
+    @ViewBuilder
+    private var scoreSync: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("成绩同步").font(.headline)
+            if let message = cloud.scoreMessage { Text(message) }
+            if cloud.isSyncingScores {
+                ProgressView("正在同步成绩…")
+            } else if let review = cloud.scoreReview {
+                Text("自动合并 · 本机变更 \(review.plan.localChanges) 张，云端变更 \(review.plan.remoteChanges) 张")
+                Text("最高分版本 \(review.remote.baseline.revision)")
+                if review.remote.supportsClears, let revision = review.remote.baseline.clearRevision {
+                    Text("通关纪录版本 \(revision)")
+                } else {
+                    Text("网站仅支持最高分同步，独立通关纪录保存在本机。")
+                }
+                if !review.plan.conflicts.isEmpty {
+                    Text("冲突 \(review.plan.conflicts.count) 张 · 已选 \(cloud.scoreChoices.count) 张")
+                    HStack {
+                        Button("全选本机") { cloud.chooseAllScores(.local) }
+                        Button("全选云端") { cloud.chooseAllScores(.remote) }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } else {
+                Button("拉取并审阅成绩") {
+                    refreshTask = Task { await cloud.reviewScores(store: store) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(cloud.isRefreshing || cloud.isPairing || store.scoresState != .ready)
+            }
+        }
+        .font(.subheadline)
+        .catalogCard()
+        .cloudListRow()
+        if let review = cloud.scoreReview, !cloud.isSyncingScores {
+            ForEach(review.plan.conflicts) { conflict in
+                conflictRow(conflict, chart: review.catalog.charts[conflict.chartId])
+                    .catalogCard()
+                    .cloudListRow()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                if cloud.canWriteScores {
+                    Button("确认双向同步") {
+                        refreshTask = Task { await cloud.confirmScores(store: store, publish: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!cloud.canConfirmScores)
+                }
+                Button("仅合并到本机") {
+                    refreshTask = Task { await cloud.confirmScores(store: store, publish: false) }
+                }
+                .buttonStyle(.bordered)
+                .disabled(!cloud.canConfirmScores)
+                Button("取消审阅", role: .cancel) { cloud.discardScoreReview() }
+                    .buttonStyle(.borderless)
+            }
+            .catalogCard()
+            .cloudListRow()
+        }
+    }
+
+    private func conflictRow(_ conflict: CloudScoreConflict, chart: CloudChart?) -> some View {
+        let fields = conflict.fields
+        let titles = [fields.contains(.highScore) ? "最高分" : nil, fields.contains(.bestClear) ? "最佳通关" : nil,
+                      fields.contains(.deletion) ? "删除" : nil].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(chart.map { "\($0.title) · \($0.difficulty)" } ?? conflict.chartId).font(.headline)
+            Text(titles.joined(separator: " · ") + "冲突")
+                .foregroundStyle(Ink.color(Ink.dangerText))
+            comparison("本机", value: conflict.local, fields: fields)
+            Divider()
+            comparison("云端", value: conflict.remote, fields: fields)
+            Picker("保留哪一侧", selection: Binding(
+                get: { cloud.scoreChoices[conflict.chartId] },
+                set: { cloud.chooseScore($0, chartId: conflict.chartId) }
+            )) {
+                Text("待选择").tag(CloudScoreChoice?.none)
+                Text("本机").tag(Optional(CloudScoreChoice.local))
+                Text("云端").tag(Optional(CloudScoreChoice.remote))
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private func comparison(_ title: String, value: CloudScoreChart, fields: Set<CloudScoreField>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            if value.deleted {
+                Text("已删除")
+            } else {
+                if fields.contains(.highScore) {
+                    if let high = value.highScore { ScorePlayView(title: "最高分", play: high) }
+                    else { Text("无最高分") }
+                }
+                if fields.contains(.bestClear) {
+                    switch value.bestClear {
+                    case let .play(play):
+                        if fields.contains(.highScore), play == value.highScore { Text("最佳通关与最高分为同一局") }
+                        else { ScorePlayView(title: "最佳通关", play: play) }
+                    case let .historical(clear): HistoricalClearView(clear: clear)
+                    case nil: Text("无最佳通关纪录")
+                    }
+                }
+            }
+        }
+        .font(.subheadline)
     }
 
     private func summary(_ response: CloudResponse) -> some View {

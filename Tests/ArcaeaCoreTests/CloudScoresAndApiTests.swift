@@ -566,6 +566,281 @@ final class CloudScoresAndApiTests: XCTestCase {
         }
     }
 
+    private func scoreChart(_ score: Int, type: ClearType = .clear, best: Int? = nil) -> CloudScoreChart {
+        let high = ScorePlay(score: score, updatedAt: 123, clearType: type)
+        return CloudScoreChart(highScore: high, bestClear: best.map {
+            .play(ScorePlay(score: $0, updatedAt: 456, clearType: .fullRecall))
+        })
+    }
+
+    func testScoreMergeUnionsExclusiveChartsAndAdvancesBothWinners() throws {
+        let base = CloudScoreBaseline(revision: 10, clearRevision: 3, charts: ["both": scoreChart(9_600_000)])
+        let local = ["left": scoreChart(8_800_000), "both": scoreChart(9_800_000, best: 9_700_000)]
+        let remote = ["right": scoreChart(9_300_000), "both": scoreChart(9_900_000)]
+        let plan = CloudScoreMerge.merge(local: local, remote: remote, baseline: base)
+        XCTAssertTrue(plan.conflicts.isEmpty)
+        XCTAssertEqual(plan.charts["left"], local["left"])
+        XCTAssertEqual(plan.charts["right"], remote["right"])
+        XCTAssertEqual(plan.charts["both"], scoreChart(9_900_000, best: 9_700_000))
+        XCTAssertEqual(plan.localChanges, 2)
+        XCTAssertEqual(plan.remoteChanges, 2)
+        let encoded = try JSONEncoder().encode(base)
+        XCTAssertEqual(try JSONDecoder().decode(CloudScoreBaseline.self, from: encoded), base)
+    }
+
+    func testScoreMergeOneSidedCorrectionAndDeletionAndIndependentChoices() {
+        let old = scoreChart(9_700_000)
+        let base = CloudScoreBaseline(revision: 1, charts: ["a": old, "b": old, "c": old, "d": old])
+        let local = ["a": scoreChart(9_500_000), "c": old, "d": old]
+        let remote = ["a": scoreChart(9_800_000), "b": scoreChart(9_900_000), "c": scoreChart(9_400_000)]
+        let plan = CloudScoreMerge.merge(local: local, remote: remote, baseline: base, choices: ["a": .local, "b": .remote])
+        XCTAssertEqual(plan.conflicts.map(\.chartId), ["a", "b"])
+        XCTAssertTrue(plan.conflicts.first?.fields.contains(.highScore) == true)
+        XCTAssertTrue(plan.conflicts.last?.fields.contains(.deletion) == true)
+        XCTAssertEqual(plan.charts["a"], local["a"])
+        XCTAssertEqual(plan.charts["b"], remote["b"])
+        XCTAssertEqual(plan.charts["c"], remote["c"])
+        XCTAssertEqual(plan.charts["d"], CloudScoreChart())
+        let inverse = CloudScoreMerge.merge(local: local, remote: remote, baseline: base, choices: ["a": .remote, "b": .local])
+        XCTAssertEqual(inverse.charts["a"], remote["a"])
+        XCTAssertEqual(inverse.charts["b"], CloudScoreChart())
+    }
+
+    func testBestClearOnlyCorrectionsExposeBothSidesAndPreserveHighScore() throws {
+        let base = CloudScoreBaseline(revision: 4, clearRevision: 2, charts: ["a": scoreChart(9_980_000, best: 9_950_000)])
+        let left = scoreChart(9_980_000, best: 9_900_000)
+        let right = scoreChart(9_980_000, best: 9_925_000)
+        for choice in [CloudScoreChoice.local, .remote] {
+            let plan = CloudScoreMerge.merge(local: ["a": left], remote: ["a": right], baseline: base, choices: ["a": choice])
+            let conflict = try XCTUnwrap(plan.conflicts.first)
+            XCTAssertEqual(conflict.fields, [.bestClear])
+            XCTAssertEqual(conflict.localClear, left.bestClear)
+            XCTAssertEqual(conflict.remoteClear, right.bestClear)
+            XCTAssertEqual(plan.charts["a"], choice == .local ? left : right)
+        }
+        let deletion = CloudScoreMerge.merge(local: [:], remote: ["a": right], baseline: base, choices: ["a": .local])
+        XCTAssertEqual(deletion.conflicts.first?.fields, [.deletion, .highScore, .bestClear])
+        XCTAssertEqual(deletion.charts["a"], CloudScoreChart())
+    }
+
+    func testUnresolvedChartBlocksLocalWriteAndResolvedMergePreservesDeviceMetadata() throws {
+        let high = ScorePlay(score: 9_980_000, updatedAt: 17, clearType: .clear)
+        let best = ScorePlay(score: 9_900_000, updatedAt: 12, clearType: .fullRecall)
+        let first = ScoreRecord(chartID: 1, highScore: high, bestClear: best)
+        let second = ScoreRecord(chartID: 2, highScore: high, bestClear: best)
+        let historical = HistoricalClear(clearType: .pureMemory)
+        let backup = ScoreBackup(scores: [first, second], plans: [], historicalClears: [2: historical])
+        let mapping = [1: "a", 2: "b"]
+        let local = CloudScoreMerge.localCharts(backup: backup, mapping: mapping)
+        var remote = local
+        remote["a"] = scoreChart(9_980_000, best: 9_925_000)
+        var prior = local
+        prior["a"] = scoreChart(9_980_000, best: 9_950_000)
+        let base = CloudScoreBaseline(revision: 1, charts: prior)
+        let pending = CloudScoreMerge.merge(local: local, remote: remote, baseline: base)
+        XCTAssertEqual(pending.unresolved, ["a"])
+        XCTAssertThrowsError(try pending.applying(to: backup, mapping: mapping, timestamp: 50))
+        let plan = CloudScoreMerge.merge(local: local, remote: remote, baseline: base, choices: ["a": .remote])
+        let result = try plan.applying(to: backup, mapping: mapping, timestamp: 50)
+        XCTAssertEqual(result.scores.first?.highScore, high)
+        XCTAssertEqual(result.scores.first?.bestClear.updatedAt, 50)
+        XCTAssertEqual(result.scores.last, second)
+        XCTAssertEqual(result.historicalClears, backup.historicalClears)
+    }
+
+    func testHistoricalClearConflictRoundTripsThroughLocalBackupWithoutInventingScores() throws {
+        let old = HistoricalClear(clearType: .pureMemory)
+        let left = HistoricalClear(clearType: .fullRecall)
+        let right = HistoricalClear(clearType: .clear)
+        let backup = ScoreBackup(scores: [ScoreRecord(chartID: 2, score: 8_000_000, updatedAt: 42)],
+                                 plans: [], historicalClears: [1: left])
+        let local = CloudScoreMerge.localCharts(backup: backup, mapping: [1: "a"])
+        let base = CloudScoreBaseline(revision: 7, charts: ["a": CloudScoreChart(bestClear: .historical(old))])
+        let plan = CloudScoreMerge.merge(local: local, remote: ["a": CloudScoreChart(bestClear: .historical(right))],
+                                         baseline: base, choices: ["a": .remote])
+        let conflict = try XCTUnwrap(plan.conflicts.first)
+        XCTAssertEqual(conflict.fields, [.bestClear])
+        XCTAssertEqual(conflict.localClear, .historical(left))
+        XCTAssertEqual(conflict.remoteClear, .historical(right))
+        let applied = try plan.applying(to: backup, mapping: [1: "a"], timestamp: 50)
+        XCTAssertEqual(applied.historicalClears, [1: right])
+        XCTAssertEqual(applied.scores, backup.scores)
+    }
+
+    func testMissingScoreBaselineAndChangedMappingNeverInferLocalDeletion() {
+        let local = ["a": scoreChart(9_900_000), "b": scoreChart(9_000_000)]
+        let remote = ["a": scoreChart(9_950_000), "c": scoreChart(8_000_000)]
+        let initial = CloudScoreMerge.merge(local: local, remote: remote, choices: ["a": .local])
+        XCTAssertEqual(initial.conflicts.map(\.chartId), ["a"])
+        XCTAssertEqual(initial.charts, ["a": local["a"]!, "b": local["b"]!, "c": remote["c"]!])
+        let previous = CloudScoreBaseline(revision: 1, charts: remote, mapping: [3: "c"])
+        let changed = CloudScoreMerge.merge(local: [:], remote: remote, baseline: previous, mapping: [4: "c"])
+        XCTAssertEqual(changed.charts, ["c": remote["c"]!])
+        let tombstone = CloudScoreMerge.merge(local: local, remote: ["a": CloudScoreChart()])
+        XCTAssertTrue(tombstone.conflicts.first?.fields.contains(.deletion) == true)
+    }
+
+    func testSameScoreCompatibleJudgmentsCombineAndConflictingDetailsNeedReview() {
+        let left = CloudScoreChart(highScore: ScorePlay(score: 9_800_000, updatedAt: 5, pure: 980, clearType: .clear))
+        let right = CloudScoreChart(highScore: ScorePlay(score: 9_800_000, updatedAt: 1, lost: 20, clearType: .unknown))
+        let plan = CloudScoreMerge.merge(local: ["a": left], remote: ["a": right])
+        XCTAssertTrue(plan.conflicts.isEmpty)
+        XCTAssertEqual(plan.charts["a"]?.highScore, ScorePlay(score: 9_800_000, updatedAt: 0, pure: 980, lost: 20, clearType: .clear))
+        let other = CloudScoreChart(highScore: ScorePlay(score: 9_800_000, updatedAt: 5, pure: 979, clearType: .clear))
+        XCTAssertEqual(CloudScoreMerge.merge(local: ["a": left], remote: ["a": other]).conflicts.map(\.chartId), ["a"])
+    }
+
+    private func makeScoreClient() -> CloudScoreClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CloudMockURLProtocol.self]
+        return CloudScoreClient(configuration: config)
+    }
+
+    func testScorePublishPreservesImportedRowsAndUsesIndependentRevisions() async throws {
+        let client = makeScoreClient()
+        let id = "c-0123456789abcdef"
+        let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .standard, key: nil, role: "sync")
+        let catalog = CloudCatalog(version: "1", charts: [id: chart(id, notes: 1000)])
+        let row: [String: Any] = ["id": "r-1", "song": "Song", "pack": "Pack", "difficulty": "Future", "chartId": id, "score": 9_980_000]
+        let scores: [String: Any] = ["schemaVersion": 1, "records": [row], "overrides": ["unmapped": NSNull()]]
+        let high: [String: Any] = ["score": 9_980_000, "clearType": "clear"]
+        let best: [String: Any] = ["score": 9_925_000, "clearType": "fullRecall"]
+        let clear: [String: Any] = ["schemaVersion": 1, "charts": [id: ["highScore": high, "bestClear": best]]]
+        func fetch(_ revision: Int) async throws -> CloudScoreRemote {
+            CloudMockURLProtocol.server.install { request in
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.token)
+                return request.url?.lastPathComponent == "scores"
+                    ? CloudReply(200, json: ["revision": 6, "scores": scores])
+                    : CloudReply(200, json: ["revision": revision, "clearRecords": clear])
+            }
+            return try await client.fetch(session: session, catalog: catalog, mapping: [1: id], previous: nil)
+        }
+        let remote = try await fetch(2)
+        let changed = try await fetch(3)
+        XCTAssertFalse(remote.sameRevisions(as: changed))
+        let base = CloudScoreBaseline(revision: 6, clearRevision: 1, charts: [id: scoreChart(9_980_000, best: 9_950_000)])
+        let plan = CloudScoreMerge.merge(local: [id: scoreChart(9_980_000, best: 9_900_000)], remote: remote.baseline.charts,
+                                         baseline: base, choices: [id: .local])
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.lastPathComponent, "clear-records")
+            let data = try? JSONSerialization.jsonObject(with: self.body(of: request)) as? [String: Any]
+            XCTAssertEqual(data?["revision"] as? Int, 2)
+            let resource = data?["clearRecords"] as? [String: Any]
+            let charts = resource?["charts"] as? [String: [String: [String: Any]]]
+            XCTAssertEqual(charts?[id]?["bestClear"]?["score"] as? Int, 9_900_000)
+            return CloudReply(200, json: ["revision": 3])
+        }
+        let saved = try await client.publish(plan, against: remote, session: session, catalog: catalog)
+        XCTAssertEqual(saved.revision, 6)
+        XCTAssertEqual(saved.clearRevision, 3)
+        XCTAssertEqual(CloudMockURLProtocol.server.requests.count, 1)
+        let deletion = CloudScoreMerge.merge(local: [:], remote: remote.baseline.charts, baseline: remote.baseline)
+        CloudMockURLProtocol.server.install { request in
+            let data = try? JSONSerialization.jsonObject(with: self.body(of: request)) as? [String: Any]
+            if request.url?.lastPathComponent == "scores" {
+                let resource = data?["scores"] as? [String: Any]
+                XCTAssertEqual((resource?["records"] as? [[String: Any]])?.first?["id"] as? String, "r-1")
+                let overrides = resource?["overrides"] as? [String: Any]
+                XCTAssertTrue(overrides?[id] is NSNull)
+                XCTAssertTrue(overrides?["unmapped"] is NSNull)
+                return CloudReply(200, json: ["revision": 7])
+            }
+            let resource = data?["clearRecords"] as? [String: Any]
+            XCTAssertTrue((resource?["charts"] as? [String: Any])?[id] is NSNull)
+            return CloudReply(409)
+        }
+        do {
+            _ = try await client.publish(deletion, against: remote, session: session, catalog: catalog)
+            XCTFail("Expected partial write")
+        } catch let CloudScoreSyncError.partial(cause) {
+            guard case CloudScoreSyncError.stale = cause else { return XCTFail("Expected revision conflict") }
+        }
+    }
+
+    func testLegacyScoreOnlySyncKeepsUnsyncedClearAndBestOnlyPullIsStable() async throws {
+        let client = makeScoreClient()
+        let id = "c-0123456789abcdef"
+        let catalog = CloudCatalog(version: "1", charts: [id: chart(id, notes: 1000)])
+        let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .standard, key: nil, role: "sync")
+        let primary: [String: Any] = ["score": 9_980_000, "cleared": true]
+        let scores: [String: Any] = ["schemaVersion": 1, "records": [], "overrides": [id: primary]]
+        CloudMockURLProtocol.server.install { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            return request.url?.lastPathComponent == "scores" ? CloudReply(200, json: ["revision": 1, "scores": scores]) : CloudReply(404)
+        }
+        let first = try await client.fetch(session: session, catalog: catalog, mapping: [1: id], previous: nil)
+        let local = [id: scoreChart(9_980_000, best: 9_900_000)]
+        let plan = CloudScoreMerge.merge(local: local, remote: first.baseline.charts)
+        let saved = try await client.publish(plan, against: first, session: session, catalog: catalog)
+        XCTAssertNil(saved.clearRevision)
+        XCTAssertEqual(saved.charts, first.baseline.charts)
+        let next = try await client.fetch(session: session, catalog: catalog, mapping: [1: id], previous: saved)
+        XCTAssertEqual(CloudScoreMerge.merge(local: local, remote: next.baseline.charts, baseline: saved).charts, local)
+
+        CloudMockURLProtocol.server.install { request in
+            if request.url?.lastPathComponent == "scores" {
+                return CloudReply(200, json: ["revision": 1, "scores": ["schemaVersion": 1, "records": [], "overrides": [:]]])
+            }
+            let best: [String: Any] = ["score": 9_900_000, "clearType": "fullRecall"]
+            return CloudReply(200, json: ["revision": 1, "clearRecords": ["schemaVersion": 1, "charts": [id: ["bestClear": best]]]])
+        }
+        let initial = try await client.fetch(session: session, catalog: catalog, mapping: [1: id], previous: nil)
+        let restored = try JSONDecoder().decode(CloudScoreBaseline.self, from: JSONEncoder().encode(initial.baseline))
+        let repeated = try await client.fetch(session: session, catalog: catalog, mapping: [1: id], previous: restored)
+        XCTAssertEqual(repeated.baseline.charts[id], scoreChart(9_900_000, type: .fullRecall))
+    }
+
+    func testEncryptedScoreAndClearUploadsBindSeparateNextRevisions() async throws {
+        let client = makeScoreClient()
+        let id = "c-0123456789abcdef"
+        let catalog = CloudCatalog(version: "1", charts: [id: chart(id, notes: 1000)])
+        let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .e2ee, key: key, role: "editor")
+        let encrypted = try encrypt(Data(#"{"schemaVersion":1,"records":[],"overrides":{}}"#.utf8))
+        CloudMockURLProtocol.server.install { request in
+            if request.url?.lastPathComponent == "scores" {
+                return CloudReply(200, json: ["mode": "e2ee", "revision": 12, "encrypted": encrypted])
+            }
+            return CloudReply(200, json: ["mode": "e2ee", "revision": 0, "encrypted": NSNull()])
+        }
+        let remote = try await client.fetch(session: session, catalog: catalog, mapping: [1: id], previous: nil)
+        let plan = CloudScoreMerge.merge(local: [id: scoreChart(9_980_000, type: .unknown, best: 9_900_000)], remote: remote.baseline.charts)
+        CloudMockURLProtocol.server.install { request in
+            let primary = request.url?.lastPathComponent == "scores"
+            do {
+                let root = try XCTUnwrap(PracticeJSON.read(self.body(of: request)).object)
+                XCTAssertEqual(Set(root.keys), ["revision", "encrypted"])
+                XCTAssertEqual(root["revision"], .number(primary ? 12 : 0))
+                let blob = try XCTUnwrap(root["encrypted"])
+                let payload = try JSONDecoder().decode(PracticeEncryptedPayload.self, from: blob.encoded())
+                if primary {
+                    let data = try CloudCrypto.decrypt(key: self.key, revision: 13, iv: payload.iv, ciphertext: payload.ciphertext)
+                    let fields = try PracticeJSON.read(data).object?["overrides"]?.object?[id]?.object
+                    XCTAssertEqual(fields?["cleared"], .null)
+                    XCTAssertEqual(fields?["score"], .number(9_980_000))
+                } else {
+                    let nonce = try self.decodeURL(payload.iv)
+                    let sealed = try self.decodeURL(payload.ciphertext)
+                    let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: nonce), ciphertext: sealed.dropLast(16), tag: sealed.suffix(16))
+                    let aad = Data("truecyt-arcaea-e2ee:v1:clear-records:p\(self.profileID):r1".utf8)
+                    let data = try AES.GCM.open(box, using: SymmetricKey(data: Data(repeating: 0, count: 32)), authenticating: aad)
+                    let fields = try PracticeJSON.read(data).object?["charts"]?.object?[id]?.object
+                    XCTAssertEqual(fields?["bestClear"]?.object?["score"], .number(9_900_000))
+                }
+            } catch { XCTFail("Invalid encrypted score upload \(error)") }
+            return CloudReply(200, json: ["revision": primary ? 13 : 1])
+        }
+        let saved = try await client.publish(plan, against: remote, session: session, catalog: catalog)
+        XCTAssertEqual(saved.revision, 13)
+        XCTAssertEqual(saved.clearRevision, 1)
+        XCTAssertEqual(CloudMockURLProtocol.server.requests.count, 2)
+    }
+
+    private func decodeURL(_ value: String) throws -> Data {
+        let string = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        return try XCTUnwrap(Data(base64Encoded: string + String(repeating: "=", count: (4 - string.count % 4) % 4)))
+    }
+
     func testPracticeUsesSharedGetPutAndExactRevisionWithoutTouchingBest() async throws {
         let api = makeAPI()
         let session = try CloudSession(api: CloudOrigin.production, profileId: profileID, token: token, mode: .standard, key: nil, role: "sync")
