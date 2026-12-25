@@ -338,11 +338,11 @@ final class AppStore: ObservableObject {
         precacheTask.cancel()
     }
 
-    func generateBest50Image(now: Date = Date()) async throws -> URL {
+    func generateBest50Image(now: Date = Date(), friendID: String = "", hideFriendID: Bool = false) async throws -> URL {
         let icons = GradeIcon.images.compactMapValues(\.cgImage)
         return try await Best50Renderer.generatePNG(best: localBest, covers: snapshot.covers, coverCache: coverCache,
                                                     gradeIconProvider: { icons[$0] }, outputDirectory: FilePaths.best50CacheDir,
-                                                    now: now)
+                                                    now: now, friendID: friendID, hideFriendID: hideFriendID)
     }
 
     private func loadScores() {

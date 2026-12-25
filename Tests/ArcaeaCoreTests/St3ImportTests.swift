@@ -14,18 +14,36 @@ final class St3ImportTests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
-    private func makeReport() async throws -> St3Report {
+    private func makeReport(includeClears: Bool = true) async throws -> St3Report {
         let url = directory.appendingPathComponent("fixture")
         do {
             let db = try SQLiteDatabase(path: url.path, readOnly: false)
             try db.execute("CREATE TABLE scores(songId TEXT, songDifficulty INTEGER, score INTEGER, modifier INTEGER, health INTEGER)")
             try db.execute("INSERT INTO scores VALUES ('sayonarahatsukoi', 2, 9500000, 2, -1)")
-            try db.execute("CREATE TABLE clearTypes(songId TEXT, songDifficulty INTEGER, clearType INTEGER)")
-            try db.execute("INSERT INTO clearTypes VALUES ('sayonarahatsukoi', 2, 2), ('ii', 2, 3)")
+            if includeClears {
+                try db.execute("CREATE TABLE clearTypes(songId TEXT, songDifficulty INTEGER, clearType INTEGER)")
+                try db.execute("INSERT INTO clearTypes VALUES ('sayonarahatsukoi', 2, 2), ('ii', 2, 3)")
+            }
         }
         let catalog = try CatalogRepository(baselineDatabaseURL: directory.appendingPathComponent("baseline"),
                                             syncRoot: directory.appendingPathComponent("catalog")).loadSnapshot()
         return try await St3Parser.parse(fileURL: url, catalog: catalog)
+    }
+
+    func testHigherScoreOnExistingChartCountsAsOneImprovement() async throws {
+        let report = try await makeReport(includeClears: false)
+        let chart = try XCTUnwrap(report.scores.first?.chart)
+        let store = try ScoreStore(databaseURL: directory.appendingPathComponent("workspace"))
+        try store.save(chart: chart, score: 9_000_000, judgments: nil, cleared: false, updatedAt: 1)
+        let preview = try store.previewSt3Import(report)
+        XCTAssertEqual(preview.summary, ScoreChangeSummary(added: 0, modified: 1, deleted: 0))
+        XCTAssertEqual(preview.skippedChartCount, 0)
+        XCTAssertEqual(try store.readState().scores[chart.id]?.value, 9_000_000)
+        try store.commitSt3Import(preview)
+        XCTAssertEqual(try store.readState().scores[chart.id]?.value, 9_500_000)
+        let repeated = try store.previewSt3Import(report)
+        XCTAssertEqual(repeated.summary, ScoreChangeSummary(added: 0, modified: 0, deleted: 0))
+        XCTAssertEqual(repeated.skippedChartCount, 1)
     }
 
     func testPreviewCommitRepeatAndUndoIncludeClearOnlyCharts() async throws {

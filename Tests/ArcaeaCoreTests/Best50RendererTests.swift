@@ -3,9 +3,39 @@ import Foundation
 import ImageIO
 import XCTest
 @testable import ArcaeaCore
+@testable import ArcaeaData
 
 final class Best50RendererTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testFriendIDFormattingPreservesLeadingZerosAndOmitsBlankLabels() {
+        XCTAssertNil(Best50Renderer.formattedFriendID(" \n "))
+        XCTAssertEqual(Best50Renderer.formattedFriendID("001234567"), "001 234 567")
+        XCTAssertEqual(Best50Renderer.formattedFriendID(" 001 23 4567 "), "001 234 567")
+        XCTAssertEqual(Best50Renderer.formattedFriendID(" 1234 "), "1234")
+    }
+
+    @MainActor
+    func testHiddenFriendIDProducesSamePNGAsEmptyIDAndCanBeShownAgain() async throws {
+        let (_, cache) = try makeFixture()
+        let app = AppStore(coverCache: cache)
+        let savedID = "001234567"
+        let date = Date()
+        func render(_ id: String, hidden: Bool = false) async throws -> Data {
+            let file = try await app.generateBest50Image(now: date, friendID: id, hideFriendID: hidden)
+            defer { try? FileManager.default.removeItem(at: file) }
+            XCTAssertFalse(file.lastPathComponent.contains(savedID))
+            return try Data(contentsOf: file)
+        }
+
+        let visible = try await render(savedID)
+        let hidden = try await render(savedID, hidden: true)
+        let empty = try await render("")
+        let restored = try await render(savedID)
+        XCTAssertNotEqual(visible, hidden)
+        XCTAssertEqual(hidden, empty)
+        XCTAssertEqual(restored, visible)
+    }
 
     func testEmptyBest50ProducesValid2200x1814PNG() async throws {
         let (directory, cache) = try makeFixture()

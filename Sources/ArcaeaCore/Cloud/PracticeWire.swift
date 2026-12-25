@@ -16,7 +16,7 @@ public struct PracticeEncryptedPayload: Codable, Equatable, Sendable {
 
 public enum PracticeWire {
     public static func decodeFetch(_ data: Data, session: CloudSession) throws -> PracticeSnapshot {
-        guard let root = try PracticeJSON.read(data).object, let revision = root["revision"]?.safeInteger else {
+        guard let root = try PracticeJSON.readPractice(data, enveloped: true).object, let revision = root["revision"]?.safeInteger else {
             throw PracticeSyncError.invalidRevision
         }
         if session.mode == .standard {
@@ -35,19 +35,23 @@ public enum PracticeWire {
         let payload: PracticeEncryptedPayload
         do { payload = try JSONDecoder().decode(PracticeEncryptedPayload.self, from: encrypted.encoded()) }
         catch { throw PracticeSyncError.invalidPayload }
+        // Unpadded base64url of the plaintext plus the 16-byte GCM tag.
+        let maximumCiphertextLength = ((PracticeSnapshot.maximumBytes + 16) * 4 + 2) / 3
+        guard payload.ciphertext.utf8.count <= maximumCiphertextLength else { throw PracticeSyncError.invalidPayload }
         let plaintext = try CloudCrypto.decryptPractice(key: key, profileId: session.profileId, revision: revision, payload: payload)
-        return try PracticeSnapshot(revision: revision, practice: PracticeJSON.read(plaintext))
+        guard plaintext.count <= PracticeSnapshot.maximumBytes else { throw PracticeSyncError.invalidPayload }
+        return try PracticeSnapshot(revision: revision, practice: PracticeJSON.readPractice(plaintext, enveloped: false))
     }
 
     public static func encodeUpload(_ plan: PracticeMergePlan, session: CloudSession) throws -> Data {
         guard plan.conflicts.isEmpty else { throw PracticeSyncError.unresolvedConflicts }
         guard plan.revision >= 0, plan.revision < PracticeSnapshot.maximumRevision else { throw PracticeSyncError.invalidRevision }
-        _ = try PracticeSnapshot(revision: plan.revision, practice: plan.mergedPractice)
+        let plaintext = try PracticeSnapshot.validatedData(plan.mergedPractice)
         var body: [String: PracticeJSON] = ["revision": .number(Decimal(plan.revision))]
         if session.mode == .standard { body["practice"] = plan.mergedPractice }
         else {
             guard let key = session.key else { throw CloudError.missingKey }
-            let encrypted = try CloudCrypto.encryptPractice(plan.mergedPractice.encoded(), key: key, profileId: session.profileId, revision: plan.revision + 1)
+            let encrypted = try CloudCrypto.encryptPractice(plaintext, key: key, profileId: session.profileId, revision: plan.revision + 1)
             body["encrypted"] = try PracticeJSON.read(JSONEncoder().encode(encrypted))
         }
         return try PracticeJSON.object(body).encoded()
@@ -55,7 +59,7 @@ public enum PracticeWire {
 
     public static func decodeSaved(_ data: Data, requestedRevision: Int64) throws -> Int64 {
         guard requestedRevision >= 0, requestedRevision < PracticeSnapshot.maximumRevision,
-              let saved = try PracticeJSON.read(data).object?["revision"]?.safeInteger,
+              let saved = try PracticeJSON.readPractice(data, enveloped: true).object?["revision"]?.safeInteger,
               saved == requestedRevision + 1 else { throw PracticeSyncError.invalidRevision }
         return saved
     }

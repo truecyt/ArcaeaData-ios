@@ -69,7 +69,7 @@ final class PracticeSyncTests: XCTestCase {
     }
 
     func testFirstMissingFieldsRetainLocalAndUnknownRemoteJSON() throws {
-        let snapshot = try snapshot(#"{"schemaVersion":1,"future":[1,true],"plans":{"web":{"extra":2},"unknown":{"favorite":"future","target":{"kind":"future","value":[]}}}}"#)
+        let snapshot = try snapshot(#"{"schemaVersion":1,"future":[1,true],"plans":{"web":{"extra":2},"unknown":{"favorite":false,"target":{"kind":"future","value":[]}}}}"#)
         let plan = try merge(snapshot, [1: ChartPlan(favorite: true, targetGrade: "EX+")])
         XCTAssertTrue(plan.conflicts.isEmpty)
         XCTAssertEqual(plan.mergedLocalPlans[1]?.targetGrade, "EX+")
@@ -167,14 +167,149 @@ final class PracticeSyncTests: XCTestCase {
     }
 
     func testKnownMalformedValuesRejectWhileRevisionBoundsAreStrict() throws {
-        for entry in [#"{"favorite":1}"#, #"{"target":{"kind":"score","value":true}}"#,
+        for entry in ["null", "[]", #"{"favorite":1}"#, #"{"favorite":"future"}"#, #"{"target":[]}"#,
+                      #"{"target":{"kind":"score","value":true}}"#, #"{"target":{"kind":"score"}}"#,
                       #"{"target":{"kind":"score","value":1.5}}"#, #"{"target":{"kind":"grade","value":"S"}}"#,
-                      #"{"target":{"kind":"rating","value":21}}"#, #"{"target":{"kind":"future","value":1}}"#] {
-            let remote = try snapshot("{\"schemaVersion\":1,\"plans\":{\"web\":\(entry)}}")
-            XCTAssertThrowsError(try merge(remote, [:]))
+                      #"{"target":{"kind":"rating","value":21}}"#] {
+            for id in ["web", "unmapped"] {
+                XCTAssertThrowsError(try snapshot("{\"schemaVersion\":1,\"plans\":{\"\(id)\":\(entry)}}"))
+            }
         }
+        let future = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"future","value":1}}}}"#)
+        XCTAssertThrowsError(try merge(future, [:]))
         for revision in [Int64(-1), 9_007_199_254_740_992] {
             XCTAssertThrowsError(try PracticeSnapshot(revision: revision, practice: .object(["schemaVersion": .number(1), "plans": .object([:])])))
+        }
+    }
+
+    func testNewMappingConflictsWithInheritedTargetUntilResolved() throws {
+        let old = try snapshot(#"{"schemaVersion":1,"plans":{"web":{"target":{"kind":"grade","value":"AA","note":"keep"}}}}"#)
+        let incoming = try snapshot(#"{"schemaVersion":1,"plans":{}}"#, revision: 2)
+        let local = [1: ChartPlan(targetGrade: "EX")]
+        for baseline in [
+            PracticeSyncBaseline(remote: old, localPlans: [:]),
+            PracticeSyncBaseline(remote: old, localPlans: [1: ChartPlan(targetScore: 9_600_000)]),
+            PracticeSyncBaseline(remote: old, localPlans: [:], chartMapping: [:]),
+            PracticeSyncBaseline(remote: old, localPlans: local, chartMapping: [1: "old"])
+        ] {
+            let plan = try merge(incoming, local, baseline: baseline)
+            XCTAssertEqual(plan.conflicts.map(\.field), [.target])
+            let id = try XCTUnwrap(plan.conflicts.first?.id)
+            XCTAssertThrowsError(try PracticeWire.encodeUpload(plan, session: session(.e2ee)))
+            let remote = try merge(incoming, local, baseline: baseline, resolutions: [id: .remote])
+            XCTAssertTrue(remote.conflicts.isEmpty)
+            XCTAssertEqual(remote.mergedPractice, old.practice)
+            XCTAssertEqual(remote.mergedLocalPlans[1]?.targetGrade, "AA")
+            let kept = try merge(incoming, local, baseline: baseline, resolutions: [id: .local])
+            XCTAssertTrue(kept.conflicts.isEmpty)
+            XCTAssertEqual(kept.mergedLocalPlans[1]?.targetGrade, "EX")
+        }
+    }
+
+    func testChartIDsAndReservedKeysIncludeUnmappedPlansAndNestedExtensions() throws {
+        func withID(_ id: String) throws -> PracticeSnapshot {
+            try PracticeSnapshot(revision: 0, practice: .object([
+                "schemaVersion": .number(1), "plans": .object([id: .object([:])])
+            ]))
+        }
+        for id in ["0", "A1._:-", String(repeating: "x", count: 128)] {
+            XCTAssertNoThrow(try withID(id))
+        }
+        for id in ["", ".abc", "-x", "_x", ":x", "a/b", "a b", "a\n", "a谱", String(repeating: "a", count: 129),
+                   "constructor", "prototype", "__proto__", "toString", "valueOf", "hasOwnProperty",
+                   "isPrototypeOf", "propertyIsEnumerable", "toLocaleString"] {
+            XCTAssertThrowsError(try withID(id), id)
+        }
+        for key in ["__proto__", "prototype", "constructor"] {
+            XCTAssertThrowsError(try snapshot(#"{"schemaVersion":1,"plans":{},"\#(key)":null}"#))
+            XCTAssertThrowsError(try snapshot(#"{"schemaVersion":1,"plans":{"other":{"target":{"extras":[{"\#(key)":1}]}}}}"#))
+        }
+    }
+
+    func testDepthAndNodesCountValuesFromRootIncludingExtensions() throws {
+        func withExtension(_ value: PracticeJSON) throws -> PracticeSnapshot {
+            try PracticeSnapshot(revision: 0, practice: .object([
+                "schemaVersion": .number(1), "plans": .object([:]), "future": value
+            ]))
+        }
+        var nested = PracticeJSON.null
+        for _ in 0..<31 { nested = .array([nested]) }
+        let deepest = try withExtension(nested)
+        let standard = try session(.standard)
+        let envelope = try PracticeJSON.object(["revision": .number(0), "practice": deepest.practice]).encoded()
+        XCTAssertEqual(try PracticeWire.decodeFetch(envelope, session: standard), deepest)
+        XCTAssertThrowsError(try withExtension(.object(["child": nested])))
+        let excessive = String(repeating: "[", count: 300) + "null" + String(repeating: "]", count: 300)
+        let response = #"{"revision":0,"practice":{"schemaVersion":1,"plans":{},"future":\#(excessive)}}"#
+        XCTAssertThrowsError(try PracticeWire.decodeFetch(Data(response.utf8), session: standard))
+
+        // Root, version, plans and the array itself account for four nodes.
+        let full = try withExtension(.array(Array(repeating: .null, count: 99_996)))
+        XCTAssertThrowsError(try withExtension(.array(Array(repeating: .null, count: 99_997))))
+        XCTAssertThrowsError(try merge(full, [1: ChartPlan(favorite: true)]))
+    }
+
+    func testPlanLimitIncludesInheritedAndNewlyMappedEntries() throws {
+        var plans = Dictionary(uniqueKeysWithValues: (0..<10_000).map { ("c-\($0)", PracticeJSON.object([:])) })
+        func resource() throws -> PracticeSnapshot {
+            try PracticeSnapshot(revision: 1, practice: .object(["schemaVersion": .number(1), "plans": .object(plans)]))
+        }
+        let full = try resource()
+        XCTAssertThrowsError(try merge(full, [1: ChartPlan(favorite: true)]))
+        let extra = try snapshot(#"{"schemaVersion":1,"plans":{"other":{}}}"#, revision: 2)
+        XCTAssertThrowsError(try merge(extra, [:], baseline: PracticeSyncBaseline(remote: full, localPlans: [:])))
+        plans["other"] = .object([:])
+        XCTAssertThrowsError(try resource())
+    }
+
+    func testUTF8LimitExcludesEnvelopeAndIsRecheckedAfterMergeAndBeforeEncryption() throws {
+        func practice(_ text: String) -> PracticeJSON {
+            .object(["schemaVersion": .number(1), "plans": .object([:]), "text": .string(text)])
+        }
+        let room = 2_097_152 - (try practice("").encoded().count)
+        let text = String(repeating: "谱", count: room / 3) + String(repeating: "x", count: room % 3)
+        let full = practice(text)
+        let tooLarge = practice(text + "x")
+        let standard = try session(.standard)
+        func fetch(_ value: PracticeJSON) throws -> PracticeSnapshot {
+            let data = try PracticeJSON.object(["revision": .number(1), "practice": value]).encoded()
+            return try PracticeWire.decodeFetch(data, session: standard)
+        }
+        let received = try fetch(full)
+        XCTAssertEqual(try received.practice.encoded().count, 2_097_152)
+        XCTAssertThrowsError(try fetch(tooLarge))
+        XCTAssertThrowsError(try merge(received, [1: ChartPlan(favorite: true)]))
+        let invalid = PracticeMergePlan(revision: 1, startingLocalPlans: [:], mergedLocalPlans: [:],
+            mergedPractice: tooLarge, conflicts: [], requiresUpload: true, unmappedLocalCount: 0,
+            unmappedRemoteCount: 0, chartMapping: [:])
+        for mode in [CloudMode.standard, .e2ee] {
+            XCTAssertThrowsError(try PracticeWire.encodeUpload(invalid, session: session(mode))) { error in
+                XCTAssertEqual(error as? PracticeSyncError, .invalidPayload)
+            }
+        }
+    }
+
+    func testEncryptedFetchChecksRawByteLimitUTF8AndDecryptedExtensions() throws {
+        let encrypted = try session(.e2ee)
+        func fetch(_ plaintext: Data) throws -> PracticeSnapshot {
+            let payload = try CloudCrypto.encryptPractice(plaintext, key: key, profileId: profile, revision: 1)
+            let data = try PracticeJSON.object([
+                "revision": .number(1), "mode": .string("e2ee"),
+                "encrypted": PracticeJSON.read(JSONEncoder().encode(payload))
+            ]).encoded()
+            return try PracticeWire.decodeFetch(data, session: encrypted)
+        }
+        let empty = #"{"schemaVersion":1,"plans":{}}"#
+        let full = Data(empty.utf8) + Data(repeating: 32, count: 2_097_152 - empty.utf8.count)
+        XCTAssertEqual(try fetch(full), try snapshot(empty))
+        for plaintext in [
+            full + Data([32]),
+            try XCTUnwrap(empty.data(using: .utf16LittleEndian)),
+            Data(#"{"schemaVersion":1,"plans":{},"more":[{"constructor":true}]}"#.utf8)
+        ] {
+            XCTAssertThrowsError(try fetch(plaintext)) { error in
+                XCTAssertEqual(error as? PracticeSyncError, .invalidPayload)
+            }
         }
     }
 

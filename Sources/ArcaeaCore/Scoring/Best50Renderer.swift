@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 public enum Best50Renderer {
     public static func generatePNG(
         best: LocalBest, covers: CoverIndex, coverCache: CoverImageCache,
-        gradeIconProvider: (String) -> CGImage?, outputDirectory: URL, now: Date
+        gradeIconProvider: (String) -> CGImage?, outputDirectory: URL, now: Date,
+        friendID: String = "", hideFriendID: Bool = false
     ) async throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
@@ -15,7 +16,7 @@ public enum Best50Renderer {
             throw RenderError.bitmap
         }
         let poster = Poster(context: context)
-        poster.drawHeader(best)
+        poster.drawHeader(best, friendID: hideFriendID ? nil : formattedFriendID(friendID))
         func drawCard(_ entry: RankedScore?, rank: Int, bounds: CGRect) async throws {
             try Task.checkCancellation()
             var image: CGImage?
@@ -61,6 +62,14 @@ public enum Best50Renderer {
         return file
     }
 
+    static func formattedFriendID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let compact = trimmed.filter { !$0.isWhitespace }
+        guard compact.utf8.count == 9, compact.utf8.allSatisfy({ (48...57).contains($0) }) else { return trimmed }
+        return "\(compact.prefix(3)) \(compact.dropFirst(3).prefix(3)) \(compact.suffix(3))"
+    }
+
     static func scoreText(_ score: Int) -> String {
         let digits = String(format: "%08lld", Int64(score))
         return "\(digits.prefix(2))'\(digits.dropFirst(2).prefix(3))'\(digits.suffix(3))"
@@ -87,7 +96,7 @@ private struct Poster {
         CGRect(x: 50 + index % 5 * (404 + 20), y: 336 + index / 5 * (124 + 18), width: 404, height: 124)
     }
 
-    func drawHeader(_ best: LocalBest) {
+    func drawHeader(_ best: LocalBest, friendID: String?) {
         let colors = [Ink.cgColor(0x111329), Ink.cgColor(0x263455), Ink.cgColor(0x13182B)] as CFArray
         if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors,
                                      locations: [0, 0.4, 1]) {
@@ -102,6 +111,9 @@ private struct Poster {
             context.fillEllipse(in: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
         }
         text("ARCAEA  /  本地查分", 50, 66, 26, Ink.aqua, font: .bold)
+        if let friendID {
+            text("ID : \(friendID)", 2150, 66, 26, Ink.muted, font: .mono, alignment: .right, maxWidth: 800)
+        }
         text("Best 50", 50, 160, 82, Ink.text, font: .bold)
         text("\(best.entries.count) 张上榜谱面  /  \(best.recordedCount) 张已录谱面", 54, 205, 25, Ink.muted)
         let stats = [("Max · 表格估算 PTT", best.estimateText),

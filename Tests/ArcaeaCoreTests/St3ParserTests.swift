@@ -20,14 +20,45 @@ final class St3ParserTests: XCTestCase {
                                webCatalogData: Data(web.utf8))
     }
 
-    private func database(_ statements: [String]) throws -> Data {
+    private func database(_ statements: [String], initial: Data? = nil) throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
+        try initial?.write(to: url)
         do {
             let connection = try SQLiteDatabase(path: url.path, readOnly: false)
             for sql in statements { try connection.execute(sql) }
         }
         return try Data(contentsOf: url)
+    }
+
+    func testPageOneHeaderAndTableLeafOverflowWithReservedBytes() async throws {
+        var empty = try database(["PRAGMA page_size = 512", "PRAGMA auto_vacuum = NONE", "PRAGMA user_version = 1"])
+        guard empty.count == 512 else { return XCTFail("Expected a single empty schema page") }
+        XCTAssertEqual(empty[100], 0x0D)
+        // Reserve 16 bytes and move the empty page's cell-content boundary to U = 496.
+        empty[20] = 16
+        empty[105] = 0x01
+        empty[106] = 0xF0
+
+        // X = 461, M = 37, overflow capacity = 492. The record adds 18 bytes to the BLOB.
+        // Put every projected column after the padding so a broken chain loses the actual score.
+        for (payload, local, pages) in [(461, 461, 2), (462, 37, 3), (1068, 84, 4), (1449, 37, 5)] {
+            let data = try database([
+                "CREATE TABLE scores(pad BLOB, songId TEXT, songDifficulty INTEGER, score INTEGER)",
+                "INSERT INTO scores VALUES (zeroblob(\(payload - 18)), 'fixture', 2, 9500000)"
+            ], initial: empty)
+            XCTAssertEqual(data[20], 16)
+            XCTAssertEqual(data[100], 0x0D)
+            XCTAssertEqual(data.count, pages * 512)
+            XCTAssertEqual(data[512], 0x0D)
+            let cellOffset = Int(data[520]) * 256 + Int(data[521])
+            // Two-byte payload size, one-byte rowid and an optional overflow pointer.
+            XCTAssertEqual(496 - cellOffset, 3 + local + (pages > 2 ? 4 : 0))
+            let report = try await St3Parser.parse(data: data, catalog: catalog)
+            XCTAssertEqual(report.scores.map(\.chart.id), [19])
+            XCTAssertEqual(report.scores.map(\.play.score), [9_500_000])
+            XCTAssertTrue(report.issues.isEmpty)
+        }
     }
 
     func testRealSchemaKeepsGaugeResultsSeparateFromEveryHistoricalClearType() async throws {

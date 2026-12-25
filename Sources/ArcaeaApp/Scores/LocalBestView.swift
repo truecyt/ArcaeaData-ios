@@ -9,6 +9,8 @@ struct LocalBestView: View {
     private var cloud: CloudStore { store.cloud }
     @State private var showsDeleteScores = false
     @State private var showsBest50 = false
+    @AppStorage("best50.friendID") private var friendID = ""
+    @State private var hideFriendID = false
     @State private var deletionPrompt: ScoreDeletionPrompt?
 
     private var isReady: Bool {
@@ -46,6 +48,16 @@ struct LocalBestView: View {
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                     .bestListRow()
+                VStack(spacing: 10) {
+                    TextField("好友 ID（选填，9 位数字）", text: Binding(
+                        get: { friendID }, set: { friendID = String($0.prefix(24)) }
+                    ))
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.roundedBorder)
+                    .privacySensitive()
+                    Toggle("分享时隐藏好友 ID", isOn: $hideFriendID)
+                }
+                .bestListRow()
                 Button { showsBest50 = true } label: {
                     Label("生成 Best 50 海报", systemImage: "photo")
                 }
@@ -111,7 +123,9 @@ struct LocalBestView: View {
         .sheet(isPresented: $showsDeleteScores) {
             DeleteScoresSheet()
         }
-        .sheet(isPresented: $showsBest50) { Best50PreviewSheet() }
+        .sheet(isPresented: $showsBest50) {
+            Best50PreviewSheet(friendID: friendID, hideFriendID: $hideFriendID)
+        }
         .scoreDeletionConfirmation($deletionPrompt)
     }
 

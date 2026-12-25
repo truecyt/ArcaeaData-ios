@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 
 public enum PracticeJSON: Codable, Equatable, Sendable {
+    private static let depthLimitKey = CodingUserInfoKey(rawValue: "practiceDepthLimit")!
+
     case null
     case bool(Bool)
     case number(Decimal)
@@ -15,6 +17,9 @@ public enum PracticeJSON: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        if let limit = decoder.userInfo[Self.depthLimitKey] as? Int, decoder.codingPath.count > limit {
+            throw PracticeSyncError.invalidPayload
+        }
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Bool.self) { self = .bool(value) }
@@ -39,7 +44,19 @@ public enum PracticeJSON: Codable, Equatable, Sendable {
     }
 
     public static func read(_ data: Data) throws -> PracticeJSON {
-        do { return try JSONDecoder().decode(Self.self, from: data) }
+        try read(data, decoder: JSONDecoder())
+    }
+
+    static func readPractice(_ data: Data, enveloped: Bool) throws -> PracticeJSON {
+        // JSONDecoder also accepts UTF-16/32. The wire format is UTF-8 only.
+        guard !data.contains(0), String(data: data, encoding: .utf8) != nil else { throw PracticeSyncError.invalidPayload }
+        let decoder = JSONDecoder()
+        decoder.userInfo[depthLimitKey] = PracticeSnapshot.maximumDepth + (enveloped ? 1 : 0)
+        return try read(data, decoder: decoder)
+    }
+
+    private static func read(_ data: Data, decoder: JSONDecoder) throws -> PracticeJSON {
+        do { return try decoder.decode(Self.self, from: data) }
         catch { throw PracticeSyncError.invalidPayload }
     }
 
@@ -83,15 +100,83 @@ public enum PracticeSyncError: LocalizedError, Equatable, Sendable {
 
 public struct PracticeSnapshot: Codable, Equatable, Sendable {
     public static let maximumRevision: Int64 = 9_007_199_254_740_991
+    static let maximumBytes = 2_097_152
+    fileprivate static let maximumDepth = 32
+    private static let unsafeKeys: Set<String> = ["__proto__", "prototype", "constructor"]
+    private static let prototypeNames: Set<String> = [
+        "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString", "valueOf"
+    ]
     public let revision: Int64
     public let practice: PracticeJSON
 
     public init(revision: Int64, practice: PracticeJSON) throws {
         guard (0...Self.maximumRevision).contains(revision) else { throw PracticeSyncError.invalidRevision }
-        guard let root = practice.object, root["schemaVersion"]?.safeInteger == 1,
-              root["plans"]?.object != nil else { throw PracticeSyncError.invalidPayload }
+        _ = try Self.validatedData(practice)
         self.revision = revision
         self.practice = practice
+    }
+
+    static func validatedData(_ practice: PracticeJSON) throws -> Data {
+        guard let root = practice.object, root["schemaVersion"]?.safeInteger == 1,
+              let plans = root["plans"]?.object, plans.count <= 10_000 else { throw PracticeSyncError.invalidPayload }
+        var remaining = 100_000
+        try validateJSON(practice, depth: 0, remaining: &remaining)
+        for (id, plan) in plans {
+            guard isChartID(id), let fields = plan.object else { throw PracticeSyncError.invalidPayload }
+            if let favorite = fields["favorite"] {
+                guard case .bool = favorite else { throw PracticeSyncError.invalidPayload }
+            }
+            if let target = fields["target"] { try validateTarget(target, allowUnknown: true) }
+        }
+        let data = try practice.encoded()
+        guard data.count <= maximumBytes else { throw PracticeSyncError.invalidPayload }
+        return data
+    }
+
+    private static func validateJSON(_ value: PracticeJSON, depth: Int, remaining: inout Int) throws {
+        guard depth <= maximumDepth, remaining > 0 else { throw PracticeSyncError.invalidPayload }
+        remaining -= 1
+        switch value {
+        case let .object(fields):
+            for (key, child) in fields {
+                guard !unsafeKeys.contains(key) else { throw PracticeSyncError.invalidPayload }
+                try validateJSON(child, depth: depth + 1, remaining: &remaining)
+            }
+        case let .array(items):
+            for child in items { try validateJSON(child, depth: depth + 1, remaining: &remaining) }
+        case let .number(number) where number.isNaN:
+            throw PracticeSyncError.invalidPayload
+        default: break
+        }
+    }
+
+    private static func isChartID(_ id: String) -> Bool {
+        guard (1...128).contains(id.utf8.count), !prototypeNames.contains(id) else { return false }
+        for (index, byte) in id.utf8.enumerated() {
+            switch byte {
+            case 48...57, 65...90, 97...122: continue
+            default:
+                guard index > 0, "._:-".utf8.contains(byte) else { return false }
+            }
+        }
+        return true
+    }
+
+    fileprivate static func validateTarget(_ target: PracticeJSON, allowUnknown: Bool = false) throws {
+        if target == .null { return }
+        guard let fields = target.object else { throw PracticeSyncError.invalidPayload }
+        let value = fields["value"]
+        switch fields["kind"] {
+        case .string("score"):
+            guard let score = value?.safeInteger, score <= 20_000_000 else { throw PracticeSyncError.invalidPayload }
+        case .string("grade"):
+            guard case let .string(grade) = value, ChartPlan.gradeThresholds[grade] != nil else { throw PracticeSyncError.invalidPayload }
+        case .string("rating"):
+            guard case let .number(rating) = value, !rating.isNaN, rating >= 0, rating <= 20 else { throw PracticeSyncError.invalidPayload }
+        default:
+            // Future targets can round-trip only while the chart is unmapped.
+            guard allowUnknown else { throw PracticeSyncError.invalidPayload }
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -170,26 +255,34 @@ public enum PracticeSync {
         for chartID in mapping.keys.sorted() {
             let webID = mapping[chartID]!
             let local = localPlans[chartID] ?? ChartPlan()
-            let hasConfirmedMapping = baseline != nil && (baseline?.chartMapping == nil || baseline?.chartMapping?[chartID] == webID)
+            let baseEntry = baseline?.remote.practice.object?["plans"]?.object?[webID]?.object
+            let hasConfirmedMapping: Bool
+            if let previousMapping = baseline?.chartMapping {
+                hasConfirmedMapping = previousMapping[chartID] == webID
+            } else if let previous = baseline?.localPlans[chartID], let baseEntry {
+                // Legacy baselines lack IDs. A remote-only entry may have just become mappable.
+                hasConfirmedMapping = try previous.hasSameSettings(as: localPlan(baseEntry, updatedAt: previous.updatedAt))
+            } else {
+                hasConfirmedMapping = false
+            }
             let localBase = hasConfirmedMapping ? baseline?.localPlans[chartID] ?? ChartPlan() : ChartPlan()
             guard local.isValid, localBase.isValid else { throw PracticeSyncError.invalidPayload }
             let rawEntry = remotePlans[webID]
             if rawEntry == nil && local.isEmpty && localBase.isEmpty { continue }
             guard rawEntry == nil || rawEntry?.object != nil else { throw PracticeSyncError.invalidPayload }
             var entry = rawEntry?.object ?? [:]
-            let baseEntry = baseline?.remote.practice.object?["plans"]?.object?[webID]?.object ?? [:]
+            if let target = entry["target"] { try PracticeSnapshot.validateTarget(target) }
             for field in [PracticeConflictField.favorite, .target] {
                 let localValue = try value(local, field: field)
                 let baseLocalValue = try value(localBase, field: field)
                 let providedRemote = entry[field.rawValue]
-                if let providedRemote { try validate(providedRemote, field: field) }
                 let defaultValue: PracticeJSON = field == .favorite ? .bool(false) : .null
                 let remoteValue = providedRemote ?? defaultValue
                 let localChanged = localValue != baseLocalValue
                 let remoteChanged: Bool
                 if !hasConfirmedMapping { remoteChanged = providedRemote != nil }
-                else if field == .target { remoteChanged = !sameTargetMeaning(remoteValue, baseEntry[field.rawValue] ?? .null) }
-                else { remoteChanged = remoteValue != (baseEntry[field.rawValue] ?? .bool(false)) }
+                else if field == .target { remoteChanged = !sameTargetMeaning(remoteValue, baseEntry?[field.rawValue] ?? .null) }
+                else { remoteChanged = remoteValue != (baseEntry?[field.rawValue] ?? .bool(false)) }
                 let valuesAgree = field == .target ? sameTargetMeaning(localValue, remoteValue) : localValue == remoteValue
                 var selected = remoteValue
                 if providedRemote == nil || (localChanged && !remoteChanged) { selected = localValue }
@@ -210,6 +303,7 @@ public enum PracticeSync {
         }
         root["plans"] = .object(remotePlans)
         let merged = PracticeJSON.object(root)
+        _ = try PracticeSnapshot.validatedData(merged)
         let mappedIDs = Set(mapping.values)
         return PracticeMergePlan(revision: snapshot.revision, startingLocalPlans: localPlans, mergedLocalPlans: localResult,
             mergedPractice: merged, conflicts: conflicts, requiresUpload: merged != snapshot.practice,
@@ -246,23 +340,8 @@ public enum PracticeSync {
         else if let grade = plan.targetGrade { target = .object(["kind": .string("grade"), "value": .string(grade)]) }
         else if let rating = plan.targetRating { target = .object(["kind": .string("rating"), "value": .number(Decimal(rating))]) }
         else { target = .null }
-        try validate(target, field: .target)
+        try PracticeSnapshot.validateTarget(target)
         return target
-    }
-
-    private static func validate(_ value: PracticeJSON, field: PracticeConflictField) throws {
-        if field == .favorite {
-            guard case .bool = value else { throw PracticeSyncError.invalidPayload }
-            return
-        }
-        if value == .null { return }
-        guard let object = value.object, case let .string(kind) = object["kind"], let target = object["value"] else { throw PracticeSyncError.invalidPayload }
-        switch kind {
-        case "score": guard let score = target.safeInteger, score <= 20_000_000 else { throw PracticeSyncError.invalidPayload }
-        case "grade": guard case let .string(grade) = target, ChartPlan.gradeThresholds[grade] != nil else { throw PracticeSyncError.invalidPayload }
-        case "rating": guard case let .number(rating) = target, !rating.isNaN, rating >= 0, rating <= 20 else { throw PracticeSyncError.invalidPayload }
-        default: throw PracticeSyncError.invalidPayload
-        }
     }
 
     private static func sameTargetMeaning(_ left: PracticeJSON, _ right: PracticeJSON) -> Bool {
