@@ -4,15 +4,26 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-public struct PrecacheProgress: Sendable {
+public struct PrecacheProgress: Equatable, Sendable {
     public fileprivate(set) var done = 0
     public fileprivate(set) var downloaded = 0
     public let total: Int
-    public fileprivate(set) var failed = 0
+    public fileprivate(set) var failedURLs: [String] = []
+    public var failed: Int { failedURLs.count }
     public fileprivate(set) var cancelled = false
 }
 
 public typealias PrecacheResult = PrecacheProgress
+
+public struct CoverCacheStats: Equatable, Sendable {
+    public let fileCount: Int
+    public let totalBytes: Int64
+
+    public init(fileCount: Int, totalBytes: Int64) {
+        self.fileCount = fileCount
+        self.totalBytes = totalBytes
+    }
+}
 
 public actor CoverImageCache {
     private static let invalidFilenameCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))
@@ -24,9 +35,10 @@ public actor CoverImageCache {
     private let redirectPolicy = NoRedirects()
     private let memory = NSCache<NSString, CGImage>()
     private var inFlight: [String: Flight] = [:]
+    private var generation = UUID()
     private var retired = false
 
-    private enum Fetch {
+    private enum Fetch: Sendable {
         case cached(CGImage), fetched(CGImage, persisted: Bool), failed, cancelled
     }
 
@@ -34,6 +46,10 @@ public actor CoverImageCache {
         let id: UUID
         let task: Task<Void, Never>
         var waiters: [UUID: CheckedContinuation<Fetch, Never>]
+
+        func resumeWaiters(with result: Fetch) {
+            for waiter in waiters.values { waiter.resume(returning: result) }
+        }
     }
 
     public init(cacheDirectory: URL, session: URLSession, coversBaseUrl: String = CoverIndex.defaultBaseUrl) {
@@ -50,12 +66,56 @@ public actor CoverImageCache {
 
     public func retire() async {
         retired = true
+        for flight in cancelFlights().values {
+            await flight.task.value
+            flight.resumeWaiters(with: .cancelled)
+        }
+    }
+
+    private func cancelFlights() -> [String: Flight] {
         let flights = inFlight
         inFlight.removeAll()
         for flight in flights.values { flight.task.cancel() }
-        for flight in flights.values {
-            await flight.task.value
-            for waiter in flight.waiters.values { waiter.resume(returning: .cancelled) }
+        return flights
+    }
+
+    private func coverFiles() throws -> [URL] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: cacheDirectory, includingPropertiesForKeys: [.fileResourceTypeKey, .fileSizeKey]
+            )
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return []
+        }
+        return files.filter { file in
+            file.pathExtension.lowercased() == "webp" &&
+                (try? file.resourceValues(forKeys: [.fileResourceTypeKey]).fileResourceType) == .regular
+        }
+    }
+
+    public func cacheStats() -> CoverCacheStats {
+        let files = (try? coverFiles()) ?? []
+        var totalBytes: Int64 = 0
+        for file in files {
+            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+                totalBytes += min(Int64(size), Int64.max - totalBytes)
+            }
+        }
+        return CoverCacheStats(fileCount: files.count, totalBytes: totalBytes)
+    }
+
+    public func clearDiskCache() throws {
+        // Invalidate queued workers and thumbnail continuations before removing any files.
+        generation = UUID()
+        for flight in cancelFlights().values { flight.resumeWaiters(with: .cancelled) }
+        memory.removeAllObjects()
+        for file in try coverFiles() {
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch CocoaError.fileNoSuchFile {
+                continue
+            }
         }
     }
 
@@ -72,7 +132,10 @@ public actor CoverImageCache {
     }
 
     public func loadCGImage(for urlString: String) async -> CGImage? {
-        switch await fetch(urlString, requireDisk: false) {
+        let generation = self.generation
+        let result = await fetch(urlString, requireDisk: false, generation: generation)
+        guard generation == self.generation else { return nil }
+        switch result {
         case let .cached(image): return image
         case let .fetched(image, _):
             guard !Task.isCancelled else { return nil }
@@ -84,42 +147,46 @@ public actor CoverImageCache {
 
     public func precache(urls: [String], maxConcurrency: Int = 4,
                          onProgress: @Sendable (PrecacheProgress) -> Void) async -> PrecacheResult {
+        let generation = self.generation
         var seen = Set<String>()
         let unique = urls.filter { seen.insert($0).inserted }
         var progress = PrecacheProgress(total: unique.count)
         onProgress(progress)
         var next = unique.makeIterator()
-        await withTaskGroup(of: Fetch.self) { group in
+        await withTaskGroup(of: (String, Fetch).self) { group in
             for _ in 0..<min(max(1, maxConcurrency), 4) {
                 guard !Task.isCancelled, !retired, let url = next.next() else { break }
-                group.addTask { await self.fetch(url, requireDisk: true) }
+                group.addTask { (url, await self.fetch(url, requireDisk: true, generation: generation)) }
             }
-            for await result in group {
+            for await (url, result) in group {
+                guard generation == self.generation else { break }
                 switch result {
                 case .cancelled: continue
                 case .cached: break
                 case .fetched(_, persisted: true): progress.downloaded += 1
-                case .fetched(_, persisted: false), .failed: progress.failed += 1
+                case .fetched(_, persisted: false), .failed: progress.failedURLs.append(url)
                 }
                 progress.done += 1
                 onProgress(progress)
                 if !Task.isCancelled, !retired, let url = next.next() {
-                    group.addTask { await self.fetch(url, requireDisk: true) }
+                    group.addTask { (url, await self.fetch(url, requireDisk: true, generation: generation)) }
                 }
             }
         }
-        progress.cancelled = Task.isCancelled || retired
+        progress.cancelled = Task.isCancelled || retired || generation != self.generation
         return progress
     }
 
-    private func fetch(_ key: String, requireDisk: Bool) async -> Fetch {
-        guard !Task.isCancelled, !retired else { return .cancelled }
+    private func fetch(_ key: String, requireDisk: Bool, generation: UUID) async -> Fetch {
+        guard !Task.isCancelled, !retired, generation == self.generation else { return .cancelled }
         guard let url = URL(string: key), isProductionURL(url) else { return .failed }
         if let image = requireDisk ? diskImage(for: key) : cachedCGImage(for: key) { return .cached(image) }
         let waiterID = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                guard !Task.isCancelled, !retired else { return continuation.resume(returning: .cancelled) }
+                guard !Task.isCancelled, !retired, generation == self.generation else {
+                    return continuation.resume(returning: .cancelled)
+                }
                 if inFlight[key] != nil {
                     inFlight[key]?.waiters[waiterID] = continuation
                     return
@@ -128,7 +195,7 @@ public actor CoverImageCache {
                 let task = Task {
                     let result = await download(url, cacheKey: key)
                     guard inFlight[key]?.id == id, let flight = inFlight.removeValue(forKey: key) else { return }
-                    for waiter in flight.waiters.values { waiter.resume(returning: result) }
+                    flight.resumeWaiters(with: result)
                 }
                 inFlight[key] = Flight(id: id, task: task, waiters: [waiterID: continuation])
             }

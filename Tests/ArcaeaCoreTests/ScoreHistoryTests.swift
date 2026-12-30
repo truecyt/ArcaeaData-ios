@@ -3,6 +3,160 @@ import XCTest
 @testable import ArcaeaCore
 
 final class ScoreHistoryTests: XCTestCase {
+    func testB50ImpactTracksTiesDisplacementAndMovementAcrossTheCutoff() throws {
+        let charts = (1...51).reversed().map { chart($0) }
+        let song = Song(id: 1, title: "Test", artist: "", pack: "", charts: charts)
+        let tied = LocalScore(value: 9_500_000, judgments: nil, cleared: false, updatedAt: 1)
+        let before = Dictionary(uniqueKeysWithValues: charts.map { ($0.id, tied) })
+        var after = before
+        after[3] = LocalScore(value: 10_000_000, judgments: nil, cleared: false, updatedAt: 2)
+        after[51] = LocalScore(value: 9_800_000, judgments: nil, cleared: false, updatedAt: 2)
+
+        let impact = ScoreHistoryB50Impact.compute(songs: [song], before: before, after: after)
+        XCTAssertEqual(impact.beforeCount, 50)
+        XCTAssertEqual(impact.afterCount, 50)
+        XCTAssertEqual(impact.beforeEstimate, 9)
+        XCTAssertEqual(impact.afterEstimate, 9.1, accuracy: 1e-10)
+        XCTAssertEqual(impact.rankChanges.count, 51)
+        let entry = try XCTUnwrap(impact.rankChanges[51])
+        XCTAssertEqual(entry.chartID, 51)
+        XCTAssertNil(entry.beforeRank)
+        XCTAssertEqual(entry.afterRank, 2)
+        XCTAssertEqual(entry.kind, .entered)
+        XCTAssertEqual(impact.rankChanges[3]?.kind, .rose(2))
+        XCTAssertEqual(impact.rankChanges[1]?.beforeRank, 1)
+        XCTAssertEqual(impact.rankChanges[1]?.kind, .fell(2))
+        XCTAssertEqual(impact.rankChanges[49]?.afterRank, 50)
+        let exit = try XCTUnwrap(impact.rankChanges[50])
+        XCTAssertEqual(exit.beforeRank, 50)
+        XCTAssertNil(exit.afterRank)
+        XCTAssertEqual(exit.kind, .dropped)
+    }
+
+    func testB50ImpactIgnoresMissingChartsAndStableRanksEvenWhenEstimateChanges() {
+        let song = Song(id: 1, title: "Test", artist: "", pack: "", charts: [chart(1)])
+        let score = LocalScore(value: 9_500_000, judgments: nil, cleared: nil, updatedAt: 1)
+        let empty = ScoreHistoryB50Impact.compute(songs: [song], before: [:], after: [99: score])
+        XCTAssertEqual(empty.beforeCount, 0)
+        XCTAssertEqual(empty.afterCount, 0)
+        XCTAssertEqual(empty.beforeEstimate, 0)
+        XCTAssertEqual(empty.afterEstimate, 0)
+        XCTAssertTrue(empty.rankChanges.isEmpty)
+
+        let same = ScoreHistoryB50Impact.compute(songs: [song], before: [1: score], after: [1: score])
+        XCTAssertTrue(same.rankChanges.isEmpty)
+        XCTAssertEqual(same.beforeEstimate, same.afterEstimate)
+        let cleared = LocalScore(value: score.value, judgments: nil, cleared: true, updatedAt: 2)
+        let improved = ScoreHistoryB50Impact.compute(songs: [song], before: [1: score], after: [1: cleared])
+        XCTAssertTrue(improved.rankChanges.isEmpty)
+        XCTAssertGreaterThan(improved.afterEstimate, improved.beforeEstimate)
+        XCTAssertEqual(ScoreHistoryB50RankDelta(chartID: 1, beforeRank: 1, afterRank: 1).kind, .unchanged)
+    }
+
+    func testSelectiveRestoreMergesWholeRecordsAndNormalizesHistoricalClears() {
+        let old = ScoreRecord(chartID: 1, score: 9_000_000, updatedAt: 1)
+        let deleted = ScoreRecord(chartID: 2, score: 9_100_000, updatedAt: 1)
+        let kept = ScoreRecord(chartID: 3, score: 9_200_000, updatedAt: 1, pure: 42)
+        let modified = ScoreRecord(chartID: 1,
+            highScore: ScorePlay(score: 9_900_000, updatedAt: 2, clearType: .trackLost),
+            bestClear: ScorePlay(score: 9_800_000, updatedAt: 3, clearType: .fullRecall))
+        let added = ScoreRecord(chartID: 4, score: 9_400_000, updatedAt: 2, cleared: true)
+        let ignored = ScoreRecord(chartID: 8, score: 9_500_000, updatedAt: 2)
+        let recall = HistoricalClear(clearType: .fullRecall)
+        let memory = HistoricalClear(clearType: .pureMemory)
+        let result = ScoreHistory.applySelectiveRestore(
+            currentScores: [old, deleted, kept], targetScores: [added, modified, ignored],
+            currentClears: [1: memory, 2: recall, 3: recall, 5: recall, 6: memory],
+            targetClears: [1: recall, 3: memory, 4: memory, 5: memory, 7: recall, 8: memory,
+                           9: HistoricalClear(clearType: .unknown)],
+            selectedChartIDs: [1, 2, 4, 5, 6, 7, 9]
+        )
+        XCTAssertEqual(result.scores, [modified, kept, added])
+        XCTAssertEqual(result.historicalClears, [3: recall, 4: memory, 5: memory, 7: recall])
+        XCTAssertTrue(StoredScoreHistory(scores: result.scores, plans: nil, historicalClears: result.historicalClears).isValid)
+    }
+
+    func testSelectiveBackupRestoresOnlyChosenChartsAndSavesUndoWithoutPlans() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        try save(store, id: 1, score: 9_000_000, time: 1)
+        try save(store, id: 2, score: 9_100_000, time: 2)
+        try save(store, id: 3, score: 9_200_000, time: 3)
+        try store.setFavorite(chartID: 3, favorite: true, updatedAt: 4)
+        let before = try store.readState()
+        let originalBackup = try store.encodeBackup()
+        let recall = HistoricalClear(clearType: .fullRecall)
+        let modified = ScoreRecord(chartID: 1, score: 9_500_000, updatedAt: 5, cleared: true)
+        let added = ScoreRecord(chartID: 4, score: 9_600_000, updatedAt: 6)
+        let backup = ScoreBackup(scores: [modified, added], plans: [], historicalClears: [1: recall, 5: recall, 6: recall])
+        let preview = try store.previewBackupRestore(data: JSONEncoder().encode(backup))
+        XCTAssertEqual(preview.diff.changedChartIDs, [1, 2, 3, 4, 5, 6])
+        try store.restoreBackup(preview, selectedChartIDs: [])
+        XCTAssertEqual(try store.readState(), before)
+
+        try store.restoreBackup(preview, selectedChartIDs: [1, 2, 4, 5], historyTimestamp: 7)
+        let after = try store.readState()
+        XCTAssertEqual(after.records[1], modified)
+        XCTAssertNil(after.records[2])
+        XCTAssertEqual(after.records[3], before.records[3])
+        XCTAssertEqual(after.records[4], added)
+        XCTAssertEqual(after.historicalClears, [1: recall, 5: recall])
+        XCTAssertEqual(after.plans, before.plans)
+        XCTAssertEqual(after.history.count, before.history.count + 1)
+        let undo = try store.historyDetail(id: XCTUnwrap(after.history.first?.id))
+        XCTAssertEqual(undo.version.source, .backupRestore)
+        XCTAssertEqual(undo.version.createdAt, 7)
+        XCTAssertEqual(undo.version.summary, ScoreChangeSummary(added: 2, modified: 1, deleted: 1))
+        XCTAssertNil(undo.plans)
+        XCTAssertEqual(undo.scores, before.records.values.sorted { $0.chartID < $1.chartID })
+        XCTAssertEqual(undo.historicalClears, before.historicalClears)
+        XCTAssertThrowsError(try store.restoreBackup(preview, selectedChartIDs: [3]))
+        XCTAssertEqual(try store.readState(), after)
+        try store.restore(store.previewRestore(historyID: undo.version.id))
+        XCTAssertEqual(try store.encodeBackup(), originalBackup)
+    }
+
+    func testSelectiveHistoryKeepsPlansUntilExplicitlyRestoredAndRecordsUndo() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        let recall = HistoricalClear(clearType: .fullRecall)
+        let target = ScoreBackup(scores: [
+            ScoreRecord(chartID: 1, score: 9_000_000, updatedAt: 1),
+            ScoreRecord(chartID: 2, score: 9_200_000, updatedAt: 2)
+        ], plans: [ChartPlanRecord(chartID: 2, plan: ChartPlan(favorite: true))], historicalClears: [3: recall])
+        try store.restoreBackup(store.previewBackupRestore(data: JSONEncoder().encode(target)))
+        let replacement = ScoreBackup(scores: [ScoreRecord(chartID: 4, score: 9_500_000, updatedAt: 3)],
+                                      plans: [], historicalClears: [4: recall])
+        try store.restoreBackup(store.previewBackupRestore(data: JSONEncoder().encode(replacement)))
+        let before = try store.readState()
+        let id = try XCTUnwrap(before.history.first?.id)
+        let preview = try store.previewRestore(historyID: id)
+        XCTAssertTrue(preview.restoresPlans)
+        try store.restore(preview, selectedChartIDs: [])
+        XCTAssertEqual(try store.readState(), before)
+
+        try store.restore(preview, selectedChartIDs: [1, 3], historyTimestamp: 4)
+        let after = try store.readState()
+        XCTAssertEqual(after.records.keys.sorted(), [1, 4])
+        XCTAssertEqual(after.records[4], before.records[4])
+        XCTAssertEqual(after.historicalClears, [3: recall, 4: recall])
+        XCTAssertEqual(after.plans, before.plans)
+        XCTAssertEqual(after.history.count, before.history.count + 1)
+        let undo = try store.historyDetail(id: XCTUnwrap(after.history.first?.id))
+        XCTAssertEqual(undo.version.source, .historyRestore)
+        XCTAssertEqual(undo.version.createdAt, 4)
+        XCTAssertEqual(undo.scores, replacement.scores)
+        XCTAssertEqual(undo.historicalClears, replacement.historicalClears)
+        XCTAssertNil(undo.plans)
+        XCTAssertThrowsError(try store.restore(preview, selectedChartIDs: [2]))
+        XCTAssertEqual(try store.readState(), after)
+
+        try store.restore(store.previewRestore(historyID: id), selectedChartIDs: [], restorePlans: true)
+        let plansOnly = try store.readState()
+        XCTAssertEqual(plansOnly.records, after.records)
+        XCTAssertEqual(plansOnly.historicalClears, after.historicalClears)
+        XCTAssertEqual(plansOnly.plans[2]?.favorite, true)
+        XCTAssertEqual(plansOnly.history.first?.includesPlans, true)
+    }
+
     func testHistoricalClearPreservesUnknownScoreInBackupDeleteUndoAndKnownPlayMerge() throws {
         let url = try temporaryURL()
         let store = try ScoreStore(databaseURL: url)
@@ -185,8 +339,10 @@ final class ScoreHistoryTests: XCTestCase {
         try save(second, id: 2, score: 9_000_000, time: 1)
         let preview = try first.previewRestore(historyID: XCTUnwrap(first.history().first?.id))
         XCTAssertThrowsError(try second.restore(preview))
+        XCTAssertThrowsError(try second.restore(preview, selectedChartIDs: [2]))
         let backupPreview = try first.previewBackupRestore(data: first.encodeBackup())
         XCTAssertThrowsError(try second.restoreBackup(backupPreview))
+        XCTAssertThrowsError(try second.restoreBackup(backupPreview, selectedChartIDs: [2]))
         XCTAssertEqual(try second.allScores().keys.sorted(), [2])
     }
 

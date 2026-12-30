@@ -118,6 +118,60 @@ final class CatalogSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testStoreRetriesOnlyFailedCoversAndRefreshesCacheStats() async throws {
+        package.files["coverIndex"] = Data("42\tcached.webp\n43\tnew.webp\n44\tmissing.webp\n45\tlater.webp".utf8)
+        try await activate()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CatalogProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let directory = root.appendingPathComponent("covers")
+        let store = AppStore(catalogRepository: repository, scoresDatabaseURL: root.appendingPathComponent("scores.db"),
+                             coverCache: CoverImageCache(cacheDirectory: directory, session: session), catalogSync: sync)
+        await store.load()
+        await store.catalogCheckTask?.value
+        let cache = store.coverCache
+        let empty = CoverCacheStats(fileCount: 0, totalBytes: 0)
+        let initial = await cache.cacheStats()
+        XCTAssertEqual(initial, empty)
+        try await cache.clearDiskCache()
+
+        let image = try XCTUnwrap(Data(base64Encoded: "UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAcQ0f/+ByKi/wEA"))
+        let cached = try XCTUnwrap(store.snapshot.covers.url(for: 42))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try image.write(to: await cache.diskFileURL(for: cached))
+        CatalogProtocol.server.install { request in
+            request.url?.lastPathComponent == "new.webp" ? Reply(200, data: image) : Reply(404)
+        }
+        store.startCoverPrecache()
+        await waitForStore { !store.isPrecaching }
+        let progress = try XCTUnwrap(store.precacheProgress)
+        XCTAssertEqual(progress.done, 4)
+        XCTAssertEqual(progress.downloaded, 1)
+        XCTAssertEqual(progress.failed, 2)
+        XCTAssertEqual(progress.failedURLs.sorted(), [cache.coversBaseUrl + "later.webp", cache.coversBaseUrl + "missing.webp"])
+        XCTAssertEqual(CatalogProtocol.server.paths.sorted(), ["later.webp", "missing.webp", "new.webp"])
+        XCTAssertEqual(store.coverCacheStats, CoverCacheStats(fileCount: 2, totalBytes: Int64(2 * image.count)))
+
+        CatalogProtocol.server.install { _ in Reply(200, data: image) }
+        store.retryFailedCoverPrecache()
+        await waitForStore { !store.isPrecaching }
+        let retry = try XCTUnwrap(store.precacheProgress)
+        XCTAssertEqual(retry.total, 2)
+        XCTAssertEqual(retry.downloaded, 2)
+        XCTAssertTrue(retry.failedURLs.isEmpty)
+        XCTAssertEqual(CatalogProtocol.server.paths.sorted(), ["later.webp", "missing.webp"])
+        XCTAssertEqual(store.coverCacheStats, CoverCacheStats(fileCount: 4, totalBytes: Int64(4 * image.count)))
+
+        await store.clearCoverCache()
+        XCTAssertNil(store.coverCacheError)
+        XCTAssertNil(store.precacheProgress)
+        XCTAssertFalse(store.isClearingCoverCache)
+        XCTAssertEqual(store.coverCacheStats, empty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @MainActor
     func testStoreDrainsOldBulkJobBeforeStartingNewCatalogCovers() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ControlledCoverProtocol.self]

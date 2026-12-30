@@ -374,12 +374,14 @@ public final class ScoreStore {
         try database.transaction {
             let detail = try historyDetail(id: historyID)
             let state = try stateRevision()
+            let records = try scoreRecords()
             let currentPlans = try allPlans()
             return ScoreRestorePreview(
                 historyID: historyID, stateToken: detail.plans == nil ? state.scores : state.all,
                 restoresPlans: detail.plans != nil,
-                diff: ScoreHistoryDiff(before: try scoreRecords(), after: detail.scores,
+                diff: ScoreHistoryDiff(before: records, after: detail.scores,
                                        beforeClears: try historicalClears(), afterClears: detail.historicalClears),
+                currentScores: Dictionary(uniqueKeysWithValues: records.map { ($0.chartID, $0.localScore) }),
                 changedPlanIDs: detail.plans.map { changedPlans(from: currentPlans, to: $0) } ?? [],
                 currentPlans: currentPlans, databaseID: state.id
             )
@@ -387,7 +389,8 @@ public final class ScoreStore {
     }
 
     public func restore(
-        _ preview: ScoreRestorePreview, historyTimestamp: Int64 = ScoreStore.currentTimestamp()
+        _ preview: ScoreRestorePreview, selectedChartIDs: Set<Int>? = nil, restorePlans: Bool? = nil,
+        historyTimestamp: Int64 = ScoreStore.currentTimestamp()
     ) throws {
         try database.transaction(immediate: true) {
             let state = try stateRevision()
@@ -395,9 +398,12 @@ public final class ScoreStore {
             guard preview.stateToken == token, preview.databaseID == state.id else { throw StoreError.stalePreview }
             let detail = try historyDetail(id: preview.historyID)
             guard (detail.plans != nil) == preview.restoresPlans else { throw StoreError.stalePreview }
-            try replaceScores(before: scoreRecords(), after: detail.scores, plans: detail.plans,
-                              source: .historyRestore, timestamp: historyTimestamp, historicalClears: detail.historicalClears)
-            if detail.plans != nil { try bumpPracticeEpoch() }
+            let includePlans = restorePlans ?? (selectedChartIDs == nil)
+            let plans = includePlans ? detail.plans : nil
+            try replaceScores(before: scoreRecords(), after: detail.scores, plans: plans,
+                              source: .historyRestore, timestamp: historyTimestamp, historicalClears: detail.historicalClears,
+                              selectedChartIDs: selectedChartIDs)
+            if plans != nil { try bumpPracticeEpoch() }
         }
     }
 
@@ -430,11 +436,13 @@ public final class ScoreStore {
         let backup = try decodeBackup(data)
         return try database.transaction {
             let state = try stateRevision()
+            let records = try scoreRecords()
             let currentPlans = try allPlans()
             return ScoreBackupRestorePreview(
                 backup: backup, stateToken: state.all,
-                diff: ScoreHistoryDiff(before: try scoreRecords(), after: backup.scores,
+                diff: ScoreHistoryDiff(before: records, after: backup.scores,
                                        beforeClears: try historicalClears(), afterClears: backup.historicalClears),
+                currentScores: Dictionary(uniqueKeysWithValues: records.map { ($0.chartID, $0.localScore) }),
                 currentPlanCount: currentPlans.count, changedPlanIDs: changedPlans(from: currentPlans, to: backup.plans),
                 currentPlans: currentPlans, databaseID: state.id
             )
@@ -442,15 +450,19 @@ public final class ScoreStore {
     }
 
     public func restoreBackup(
-        _ preview: ScoreBackupRestorePreview, historyTimestamp: Int64 = ScoreStore.currentTimestamp()
+        _ preview: ScoreBackupRestorePreview, selectedChartIDs: Set<Int>? = nil, restorePlans: Bool? = nil,
+        historyTimestamp: Int64 = ScoreStore.currentTimestamp()
     ) throws {
         try preview.backup.validate()
         try database.transaction(immediate: true) {
             let state = try stateRevision()
             guard state.all == preview.stateToken, state.id == preview.databaseID else { throw StoreError.stalePreview }
-            try replaceScores(before: scoreRecords(), after: preview.backup.scores, plans: preview.backup.plans,
-                              source: .backupRestore, timestamp: historyTimestamp, historicalClears: preview.backup.historicalClears)
-            try bumpPracticeEpoch()
+            let includePlans = restorePlans ?? (selectedChartIDs == nil)
+            let plans: [ChartPlanRecord]? = includePlans ? preview.backup.plans : nil
+            try replaceScores(before: scoreRecords(), after: preview.backup.scores, plans: plans,
+                              source: .backupRestore, timestamp: historyTimestamp, historicalClears: preview.backup.historicalClears,
+                              selectedChartIDs: selectedChartIDs)
+            if plans != nil { try bumpPracticeEpoch() }
         }
     }
 
@@ -620,11 +632,23 @@ public final class ScoreStore {
     }
 
     @discardableResult private func replaceScores(
-        before: [ScoreRecord], after: [ScoreRecord], plans: [ChartPlanRecord]?,
-        source: ScoreHistorySource, timestamp: Int64, historicalClears requestedClears: [Int: HistoricalClear]? = nil
+        before: [ScoreRecord], after targetScores: [ScoreRecord], plans: [ChartPlanRecord]?,
+        source: ScoreHistorySource, timestamp: Int64, historicalClears requestedClears: [Int: HistoricalClear]? = nil,
+        selectedChartIDs: Set<Int>? = nil
     ) throws -> ScoreHistoryDiff {
         let oldClears = try historicalClears()
-        let newClears = HistoricalClear.preferred(requestedClears ?? oldClears, over: after)
+        let targetClears = requestedClears ?? oldClears
+        let after: [ScoreRecord]
+        let newClears: [Int: HistoricalClear]
+        if let selectedChartIDs {
+            (after, newClears) = ScoreHistory.applySelectiveRestore(
+                currentScores: before, targetScores: targetScores, currentClears: oldClears,
+                targetClears: targetClears, selectedChartIDs: selectedChartIDs
+            )
+        } else {
+            after = targetScores
+            newClears = HistoricalClear.preferred(targetClears, over: after)
+        }
         let diff = ScoreHistoryDiff(before: before, after: after, beforeClears: oldClears, afterClears: newClears)
         let planChanges = try plans.map { changedPlans(from: try allPlans(), to: $0) } ?? []
         guard !diff.isEmpty || !planChanges.isEmpty else { return diff }

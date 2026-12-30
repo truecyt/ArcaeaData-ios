@@ -36,6 +36,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var precacheProgress: PrecacheProgress?
     @Published private(set) var isPrecaching = false
     @Published private(set) var isCancellingPrecache = false
+    @Published private(set) var coverCacheStats = CoverCacheStats(fileCount: 0, totalBytes: 0)
+    @Published private(set) var isClearingCoverCache = false
+    @Published private(set) var coverCacheError: String?
     var isInOcrFlow = false {
         didSet {
             if !isInOcrFlow, let pendingSnapshot {
@@ -160,8 +163,10 @@ final class AppStore: ObservableObject {
         return try scoreStore.previewRestore(historyID: historyID)
     }
 
-    func restoreHistory(_ preview: ScoreRestorePreview) throws {
-        try mutateLocalState { try $0.restore(preview) }
+    func restoreHistory(_ preview: ScoreRestorePreview, selectedChartIDs: Set<Int>? = nil, restorePlans: Bool? = nil) throws {
+        try mutateLocalState {
+            try $0.restore(preview, selectedChartIDs: selectedChartIDs, restorePlans: restorePlans)
+        }
     }
 
     func exportBackup() throws -> Data {
@@ -179,8 +184,10 @@ final class AppStore: ObservableObject {
         try previewBackupRestore(data: ScoreBackupDocument.readBounded(from: fileURL))
     }
 
-    func restoreBackup(_ preview: ScoreBackupRestorePreview) throws {
-        try mutateLocalState { try $0.restoreBackup(preview) }
+    func restoreBackup(_ preview: ScoreBackupRestorePreview, selectedChartIDs: Set<Int>? = nil, restorePlans: Bool? = nil) throws {
+        try mutateLocalState {
+            try $0.restoreBackup(preview, selectedChartIDs: selectedChartIDs, restorePlans: restorePlans)
+        }
     }
 
     func previewSt3Import(fileURL: URL) async throws -> St3ImportPreview {
@@ -307,14 +314,44 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func refreshCoverCacheStats() async {
+        coverCacheStats = await coverCache.cacheStats()
+    }
+
+    func clearCoverCache() async {
+        guard !isClearingCoverCache else { return }
+        isClearingCoverCache = true
+        defer { isClearingCoverCache = false }
+        coverCacheError = nil
+        cancelCoverPrecache()
+        await precacheTask?.value
+        await retiringCache?.value
+        precacheProgress = nil
+        do {
+            try await coverCache.clearDiskCache()
+        } catch {
+            coverCacheError = "清理曲绘缓存失败。\(error.localizedDescription)"
+        }
+        await refreshCoverCacheStats()
+    }
+
     func startCoverPrecache() {
-        guard !isPrecaching, catalogState == .ready else { return }
-        let urls = snapshot.covers.allUrls()
+        beginCoverPrecache(urls: snapshot.covers.allUrls())
+    }
+
+    func retryFailedCoverPrecache() {
+        guard let urls = precacheProgress?.failedURLs, !urls.isEmpty else { return }
+        beginCoverPrecache(urls: urls)
+    }
+
+    private func beginCoverPrecache(urls: [String]) {
+        guard !isPrecaching, !isClearingCoverCache, catalogState == .ready else { return }
         let cache = coverCache
         let retiring = retiringCache
         let id = UUID()
         precacheID = id
         precacheProgress = nil
+        coverCacheError = nil
         isPrecaching = true
         precacheTask = Task {
             await retiring?.value
@@ -326,6 +363,7 @@ final class AppStore: ObservableObject {
             }
             if precacheID == id { precacheProgress = result }
             precacheID = nil
+            if !isClearingCoverCache { await refreshCoverCacheStats() }
             isCancellingPrecache = false
             isPrecaching = false
             precacheTask = nil

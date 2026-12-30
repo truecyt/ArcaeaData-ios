@@ -63,7 +63,7 @@ struct ScoreHistoryView: View {
             } header: {
                 Text("成绩历史")
             } footer: {
-                Text("保留最近 \(ScoreStore.historyLimit) 个操作前版本。普通成绩历史恢复保留当前收藏与目标，备份恢复的撤销同时恢复计划。")
+                Text("保留最近 \(ScoreStore.historyLimit) 个操作前版本。恢复时可选择谱面，含计划的版本还可恢复收藏与目标。")
             }
         }
         .navigationTitle("历史与备份")
@@ -168,6 +168,25 @@ struct ScoreRestoreRequest: Identifiable {
     var restoresPlans: Bool { targetPlans != nil }
     var hasChanges: Bool { !diff.isEmpty || !changedPlanIDs.isEmpty }
 
+    func b50Impact(songs: [Song], selectedChartIDs: Set<Int>) -> ScoreHistoryB50Impact {
+        let before: [Int: LocalScore]
+        switch action {
+        case let .history(preview): before = preview.currentScores
+        case let .backup(preview): before = preview.currentScores
+        }
+        var after = before
+        for record in diff.added where selectedChartIDs.contains(record.chartID) {
+            after[record.chartID] = record.localScore
+        }
+        for change in diff.modified where selectedChartIDs.contains(change.chartID) {
+            after[change.chartID] = change.after.localScore
+        }
+        for record in diff.deleted where selectedChartIDs.contains(record.chartID) {
+            after.removeValue(forKey: record.chartID)
+        }
+        return ScoreHistoryB50Impact.compute(songs: songs, before: before, after: after)
+    }
+
     @MainActor
     static func history(_ id: Int64, store: AppStore) throws -> ScoreRestoreRequest {
         let preview = try store.previewHistoryRestore(historyID: id)
@@ -189,42 +208,34 @@ private struct ScoreRestoreReview: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var request: ScoreRestoreRequest
+    @State private var selectedChartIDs: Set<Int>
+    @State private var restorePlansOverride: Bool?
     @State private var showsConfirmation = false
     @State private var errorMessage: String?
     @State private var invalidated = false
 
     init(request: ScoreRestoreRequest) {
         _request = State(initialValue: request)
+        _selectedChartIDs = State(initialValue: request.diff.changedChartIDs)
     }
 
     var body: some View {
+        let impact = request.b50Impact(songs: store.snapshot.songs, selectedChartIDs: selectedChartIDs)
         List {
-            Section {
-                if let version = request.version {
-                    Text(HistoryRecordPresentation.date(version.createdAt))
-                    Text("恢复到\(HistoryRecordPresentation.source(version.source))前的版本。")
-                }
-                Text(impact)
-                Text("以下变化由当前数据对比准备恢复的版本。确认前请检查新增、修改与删除明细。")
-                    .foregroundStyle(Ink.color(Ink.muted))
-                if invalidated {
-                    Button("重新预览") { refreshPreview() }
-                }
-                Button("确认恢复", role: .destructive) { showsConfirmation = true }
-                    .disabled(invalidated || !request.hasChanges)
-                if !request.hasChanges { Text("当前数据与此版本一致。") }
-            }
+            overview(impact)
             if !request.diff.added.isEmpty {
                 Section("新增成绩 \(request.diff.added.count)") {
                     ForEach(request.diff.added, id: \.chartID) { record in
-                        recordView(record, title: "恢复后")
+                        chartRow(record.chartID, impact: impact) {
+                            recordView(record, title: "恢复后")
+                        }
                     }
                 }
             }
             if !request.diff.modified.isEmpty {
                 Section("修改成绩 \(request.diff.modified.count)") {
                     ForEach(request.diff.modified, id: \.chartID) { change in
-                        VStack(alignment: .leading, spacing: 12) {
+                        chartRow(change.chartID, impact: impact) {
                             recordView(change.before, title: "当前")
                             Divider()
                             recordView(change.after, title: "恢复后")
@@ -235,14 +246,16 @@ private struct ScoreRestoreReview: View {
             if !request.diff.deleted.isEmpty {
                 Section("删除成绩 \(request.diff.deleted.count)") {
                     ForEach(request.diff.deleted, id: \.chartID) { record in
-                        recordView(record, title: "将删除当前成绩")
+                        chartRow(record.chartID, impact: impact) {
+                            recordView(record, title: "选中后删除当前成绩")
+                        }
                     }
                 }
             }
             if !request.diff.historicalChanges.isEmpty {
                 Section("分数未知的历史通关变更") {
                     ForEach(request.diff.historicalChanges, id: \.chartID) { change in
-                        VStack(alignment: .leading, spacing: 6) {
+                        chartRow(change.chartID, impact: impact) {
                             Text(chartTitle(change.chartID)).font(.headline)
                             Text("当前：\(change.before?.clearType.displayName ?? "无此记录")")
                             Text("恢复后：\(change.after?.clearType.displayName ?? "无此记录")")
@@ -251,12 +264,12 @@ private struct ScoreRestoreReview: View {
                 }
             }
             if request.restoresPlans && !request.changedPlanIDs.isEmpty {
-                Section("收藏与目标变更 \(request.changedPlanIDs.count)") {
+                Section(restorePlans ? "收藏与目标变更 \(request.changedPlanIDs.count)" : "收藏与目标（未选）") {
                     ForEach(request.changedPlanIDs, id: \.self) { chartID in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(chartTitle(chartID)).font(.headline)
                             Text("当前 \(planText(request.currentPlans[chartID]))")
-                            Text("恢复后 \(planText(request.targetPlans?[chartID]))")
+                            Text("版本中 \(planText(request.targetPlans?[chartID]))")
                         }
                     }
                 }
@@ -265,11 +278,11 @@ private struct ScoreRestoreReview: View {
         .navigationTitle("恢复预览")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-        .confirmationDialog("确认恢复此版本？", isPresented: $showsConfirmation, titleVisibility: .visible) {
-            Button("恢复", role: .destructive) { restore() }
+        .confirmationDialog("确认\(restoreTitle)？", isPresented: $showsConfirmation, titleVisibility: .visible) {
+            Button(restoreTitle, role: .destructive) { restore() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text(impact + "恢复前将自动保存当前状态，可在历史中撤销。")
+            Text(confirmationMessage)
         }
         .alert("无法恢复", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("好", role: .cancel) { errorMessage = nil }
@@ -278,11 +291,105 @@ private struct ScoreRestoreReview: View {
         }
     }
 
-    private var impact: String {
-        let scores = "将\(HistoryRecordPresentation.summary(request.diff.summary))。"
-        return scores + (request.restoresPlans
-            ? "同时恢复收藏与目标，变更 \(request.changedPlanIDs.count) 张谱面。"
-            : "当前收藏与目标保留。")
+    private var allSelected: Bool { selectedChartIDs == request.diff.changedChartIDs }
+
+    private var restorePlans: Bool {
+        request.restoresPlans && (restorePlansOverride ?? allSelected)
+    }
+
+    private var hasPlanChanges: Bool { restorePlans && !request.changedPlanIDs.isEmpty }
+
+    private var restoreTitle: String {
+        if selectedChartIDs.isEmpty {
+            return hasPlanChanges ? "仅恢复收藏与目标" : "恢复所选谱面"
+        }
+        if allSelected && hasPlanChanges { return "恢复全部成绩与计划" }
+        if allSelected && request.changedPlanIDs.isEmpty { return "恢复全部成绩变更" }
+        return hasPlanChanges
+            ? "恢复所选 \(selectedChartIDs.count) 张谱面及全部计划"
+            : "仅恢复所选 \(selectedChartIDs.count) 张谱面"
+    }
+
+    private var confirmationMessage: String {
+        var message = ""
+        if !selectedChartIDs.isEmpty {
+            let deletions = request.diff.deleted.filter { selectedChartIDs.contains($0.chartID) }.count
+            message = "将更新 \(selectedChartIDs.count) 张谱面"
+            message += deletions > 0 ? "，其中 \(deletions) 张将删除当前分数。" : "。"
+        }
+        message += hasPlanChanges ? "将恢复 \(request.changedPlanIDs.count) 张谱面的收藏与目标。" : "保留当前收藏与目标。"
+        return message + "恢复前将自动保存当前状态，可在历史中撤销。"
+    }
+
+    private func overview(_ impact: ScoreHistoryB50Impact) -> some View {
+        Section {
+            if let version = request.version {
+                Text(HistoryRecordPresentation.date(version.createdAt))
+                Text("所选版本：\(HistoryRecordPresentation.source(version.source))前")
+            }
+            if !request.diff.isEmpty {
+                Text("版本差异：\(HistoryRecordPresentation.summary(request.diff.summary))")
+                HStack {
+                    Text("已选 \(selectedChartIDs.count) / \(request.diff.changedChartIDs.count) 张谱面")
+                    if request.diff.changedChartIDs.count > 1 {
+                        Spacer()
+                        Button("全选") { selectedChartIDs = request.diff.changedChartIDs }
+                            .disabled(allSelected)
+                        Button("取消全选") { selectedChartIDs.removeAll() }
+                            .disabled(selectedChartIDs.isEmpty)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.subheadline)
+            }
+            Text(HistoryRecordPresentation.b50Summary(impact))
+                .font(.subheadline.monospacedDigit())
+            if request.restoresPlans && !request.changedPlanIDs.isEmpty {
+                Toggle("恢复全部收藏与目标（\(request.changedPlanIDs.count) 张）", isOn: Binding(
+                    get: { restorePlans }, set: { restorePlansOverride = $0 }
+                ))
+            }
+            if invalidated {
+                Button("重新预览") { refreshPreview() }
+            }
+            Button(restoreTitle, role: .destructive) { showsConfirmation = true }
+                .disabled(invalidated || (selectedChartIDs.isEmpty && !hasPlanChanges))
+            if !request.hasChanges { Text("当前数据与此版本一致。") }
+        }
+    }
+
+    private func chartRow<Content: View>(
+        _ chartID: Int, impact: ScoreHistoryB50Impact, @ViewBuilder content: () -> Content
+    ) -> some View {
+        let selected = selectedChartIDs.contains(chartID)
+        return Button {
+            if selected {
+                selectedChartIDs.remove(chartID)
+            } else {
+                selectedChartIDs.insert(chartID)
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let delta = impact.rankChanges[chartID] {
+                        Text(HistoryRecordPresentation.rankBadge(delta))
+                            .font(.caption.bold().monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                    }
+                    content()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(selected ? "已选" : "未选")
     }
 
     private func recordView(_ record: ScoreRecord, title: String) -> some View {
@@ -325,6 +432,8 @@ private struct ScoreRestoreReview: View {
             case let .history(preview): request = try .history(preview.historyID, store: store)
             case let .backup(preview): request = try .backup(JSONEncoder().encode(preview.backup), store: store)
             }
+            selectedChartIDs = request.diff.changedChartIDs
+            restorePlansOverride = nil
             invalidated = false
         } catch {
             errorMessage = HistoryRecordPresentation.error(error)
@@ -332,10 +441,13 @@ private struct ScoreRestoreReview: View {
     }
 
     private func restore() {
+        let selection: Set<Int>? = allSelected ? nil : selectedChartIDs
         do {
             switch request.action {
-            case let .history(preview): try store.restoreHistory(preview)
-            case let .backup(preview): try store.restoreBackup(preview)
+            case let .history(preview):
+                try store.restoreHistory(preview, selectedChartIDs: selection, restorePlans: restorePlans)
+            case let .backup(preview):
+                try store.restoreBackup(preview, selectedChartIDs: selection, restorePlans: restorePlans)
             }
             dismiss()
         } catch {
@@ -346,6 +458,23 @@ private struct ScoreRestoreReview: View {
 }
 
 enum HistoryRecordPresentation {
+    static func b50Summary(_ impact: ScoreHistoryB50Impact) -> String {
+        let before = impact.beforeCount == 0 ? "—" : formatEstimatedPtt(impact.beforeEstimate)
+        let after = impact.afterCount == 0 ? "—" : formatEstimatedPtt(impact.afterEstimate)
+        return "预估 PTT \(before) → \(after) · B50 名次变动 \(impact.rankChanges.count) 张"
+    }
+
+    static func rankBadge(_ delta: ScoreHistoryB50RankDelta) -> String {
+        switch (delta.beforeRank, delta.afterRank) {
+        case let (nil, after?): return "B50 新进 #\(after)"
+        case let (before?, nil): return "B50 #\(before) → 出榜"
+        case let (before?, after?):
+            let sign = after < before ? "+" : ""
+            return "B50 #\(before) → #\(after) (\(sign)\(before - after))"
+        case (nil, nil): return ""
+        }
+    }
+
     static func date(_ timestamp: Int64) -> String {
         Date(timeIntervalSince1970: Double(timestamp) / 1_000).formatted(date: .abbreviated, time: .standard)
     }

@@ -170,16 +170,18 @@ public struct ScoreBackupRestorePreview: Equatable, Sendable {
     public let backup: ScoreBackup
     public let stateToken: Int64
     public let diff: ScoreHistoryDiff
+    public let currentScores: [Int: LocalScore]
     public let currentPlanCount: Int
     public let changedPlanIDs: [Int]
     public let currentPlans: [Int: ChartPlan]
     let databaseID: String
 
-    init(backup: ScoreBackup, stateToken: Int64, diff: ScoreHistoryDiff,
+    init(backup: ScoreBackup, stateToken: Int64, diff: ScoreHistoryDiff, currentScores: [Int: LocalScore],
          currentPlanCount: Int, changedPlanIDs: [Int], currentPlans: [Int: ChartPlan], databaseID: String) {
         self.backup = backup
         self.stateToken = stateToken
         self.diff = diff
+        self.currentScores = currentScores
         self.currentPlanCount = currentPlanCount
         self.changedPlanIDs = changedPlanIDs
         self.currentPlans = currentPlans

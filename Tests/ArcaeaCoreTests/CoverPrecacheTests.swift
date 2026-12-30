@@ -71,6 +71,58 @@ final class CoverPrecacheTests: XCTestCase {
         XCTAssertEqual(retainedThumbnail?.width, 2)
     }
 
+    func testClearRemovesMemoryAndTopLevelCoversOnly() async throws {
+        let (cache, server) = try fixture()
+        let url = base + "cached.webp"
+        let file = await cache.diskFileURL(for: url)
+        let directory = file.deletingLastPathComponent()
+        let unrelated = directory.appendingPathComponent("active.tmp")
+        let folder = directory.appendingPathComponent("folder.webp", isDirectory: true)
+        let nested = folder.appendingPathComponent("nested.webp")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try image.write(to: nested)
+        try image.write(to: unrelated)
+        server.releaseAll()
+        let result = await cache.precache(urls: [url]) { _ in }
+        XCTAssertEqual(result.downloaded, 1)
+        let before = await cache.cacheStats()
+        XCTAssertEqual(before, CoverCacheStats(fileCount: 1, totalBytes: Int64(image.count)))
+        let thumbnail = await cache.cachedCGImage(for: url)
+        XCTAssertNotNil(thumbnail)
+
+        try await cache.clearDiskCache()
+        let after = await cache.cacheStats()
+        let cleared = await cache.cachedCGImage(for: url)
+        XCTAssertEqual(after, CoverCacheStats(fileCount: 0, totalBytes: 0))
+        XCTAssertNil(cleared)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: unrelated), image)
+        XCTAssertEqual(try Data(contentsOf: nested), image)
+    }
+
+    func testClearCancelsPendingDownloadsAndAllowsFreshRequests() async throws {
+        let (cache, server) = try fixture()
+        let urls = (0..<6).map { base + "\($0).webp" }
+        let thumbnail = Task { await cache.loadCGImage(for: urls[0]) }
+        await waitFor { server.started.count == 1 }
+        let job = Task { await cache.precache(urls: urls) { _ in } }
+        await waitFor { server.started.count == 4 }
+        try await cache.clearDiskCache()
+        await waitFor { server.stopped.count == 4 }
+        server.releaseAll()
+        let result = await job.value
+        let cancelledThumbnail = await thumbnail.value
+        XCTAssertNil(cancelledThumbnail)
+        XCTAssertTrue(result.cancelled)
+        XCTAssertTrue(result.failedURLs.isEmpty)
+        XCTAssertEqual(server.started.count, 4)
+        let stats = await cache.cacheStats()
+        XCTAssertEqual(stats, CoverCacheStats(fileCount: 0, totalBytes: 0))
+        let fresh = await cache.loadCGImage(for: urls[0])
+        XCTAssertEqual(fresh?.width, 2)
+        XCTAssertEqual(server.started.count, 5)
+    }
+
     func testActiveDirectoryRestrictsRequestsAndResponses() async throws {
         let active = "https://covers.truecyt.top/current/"
         let (cache, server) = try fixture(baseUrl: active)

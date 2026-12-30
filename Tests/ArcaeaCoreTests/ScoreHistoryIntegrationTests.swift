@@ -171,6 +171,87 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedBackupAndHistoryB50PredictionsMatchCommittedScores() async throws {
+        let app = try await makeApp()
+        let songs = app.snapshot.songs
+        let chart = try XCTUnwrap(songs.first?.charts.first)
+        let other = try XCTUnwrap(songs.lazy.flatMap(\.charts).first { $0.id != chart.id })
+        try app.saveScore(chart: chart, score: 9_500_000, judgments: nil, cleared: false)
+        try app.setFavorite(chart: chart, favorite: true)
+        let original = try XCTUnwrap(app.records[chart.id])
+        let recall = HistoricalClear(clearType: .fullRecall)
+        let backup = ScoreBackup(scores: [], plans: [], historicalClears: [chart.id: recall, other.id: recall])
+        let request = try ScoreRestoreRequest.backup(JSONEncoder().encode(backup), store: app)
+        XCTAssertEqual(request.diff.changedChartIDs, [chart.id, other.id])
+        let unchanged = request.b50Impact(songs: songs, selectedChartIDs: [other.id])
+        XCTAssertEqual(unchanged.beforeEstimate, unchanged.afterEstimate)
+        XCTAssertTrue(unchanged.rankChanges.isEmpty)
+        let removal = request.b50Impact(songs: songs, selectedChartIDs: [chart.id])
+        XCTAssertEqual(removal.beforeEstimate, app.localBest.estimatedPtt)
+        XCTAssertEqual(removal.afterCount, 0)
+        XCTAssertEqual(HistoryRecordPresentation.rankBadge(try XCTUnwrap(removal.rankChanges[chart.id])), "B50 #1 → 出榜")
+        guard case let .backup(preview) = request.action else { return XCTFail("Expected backup preview") }
+        try app.restoreBackup(preview, selectedChartIDs: [chart.id])
+        XCTAssertTrue(app.records.isEmpty)
+        XCTAssertEqual(app.historicalClears, [chart.id: recall])
+        XCTAssertEqual(app.localBest.estimatedPtt, removal.afterEstimate)
+        XCTAssertEqual(app.plans[chart.id]?.favorite, true)
+        try assertCommitted(app)
+
+        let undoID = try XCTUnwrap(app.history.first?.id)
+        try app.saveScore(chart: other, score: 9_000_000, judgments: nil, cleared: true)
+        let otherRecord = try XCTUnwrap(app.records[other.id])
+        let undo = try ScoreRestoreRequest.history(undoID, store: app)
+        let addition = undo.b50Impact(songs: songs, selectedChartIDs: [chart.id])
+        XCTAssertEqual(addition.rankChanges[chart.id]?.kind, .entered)
+        XCTAssertEqual(addition.afterCount, 2)
+        guard case let .history(history) = undo.action else { return XCTFail("Expected history preview") }
+        try app.restoreHistory(history, selectedChartIDs: [chart.id])
+        XCTAssertEqual(app.records, [chart.id: original, other.id: otherRecord])
+        XCTAssertTrue(app.historicalClears.isEmpty)
+        XCTAssertEqual(app.localBest.estimatedPtt, addition.afterEstimate)
+        XCTAssertEqual(app.plans[chart.id]?.favorite, true)
+        try assertCommitted(app)
+    }
+
+    @MainActor
+    func testReviewUsesScoresAtPreviewRevisionAndSupportsExplicitPlanSelection() async throws {
+        let app = try await makeApp()
+        let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
+        let external = try ScoreStore(databaseURL: databaseURL)
+        let replacement = ScoreRecord(chartID: chart.id, score: 9_900_000, updatedAt: 2, cleared: true)
+        let plan = ChartPlan(favorite: true, updatedAt: 3)
+        let backup = ScoreBackup(scores: [replacement], plans: [ChartPlanRecord(chartID: chart.id, plan: plan)])
+        let data = try JSONEncoder().encode(backup)
+        var wroteBetweenReads = false
+        let observation = app.objectWillChange.sink {
+            guard !wroteBetweenReads else { return }
+            wroteBetweenReads = true
+            do {
+                try external.save(chart: chart, score: 9_000_000, judgments: nil, cleared: false, updatedAt: 1)
+            } catch { XCTFail("Interleaved write failed \(error)") }
+        }
+        defer { observation.cancel() }
+        let request = try ScoreRestoreRequest.backup(data, store: app)
+        XCTAssertTrue(wroteBetweenReads)
+        XCTAssertTrue(app.scores.isEmpty)
+        let impact = request.b50Impact(songs: app.snapshot.songs, selectedChartIDs: [chart.id])
+        XCTAssertEqual(impact.beforeCount, 1)
+        XCTAssertEqual(impact.beforeEstimate, LocalBest.from(songs: app.snapshot.songs, scores: try external.allScores()).estimatedPtt)
+        XCTAssertGreaterThan(impact.afterEstimate, impact.beforeEstimate)
+        guard case let .backup(preview) = request.action else { return XCTFail("Expected backup preview") }
+        try app.restoreBackup(preview, selectedChartIDs: [chart.id], restorePlans: true)
+        XCTAssertEqual(app.plans[chart.id], plan)
+        XCTAssertEqual(app.localBest.estimatedPtt, impact.afterEstimate)
+        let undo = try app.previewHistoryRestore(historyID: XCTUnwrap(app.history.first?.id))
+        XCTAssertTrue(undo.restoresPlans)
+        try app.restoreHistory(undo, restorePlans: false)
+        XCTAssertEqual(app.plans[chart.id], plan)
+        XCTAssertEqual(app.localBest.estimatedPtt, impact.beforeEstimate)
+        try assertCommitted(app)
+    }
+
+    @MainActor
     func testFullBackupRestoreUndoUnknownRawRecordsAndColdReopen() async throws {
         let app = try await makeApp()
         let chart = try XCTUnwrap(app.snapshot.songs.first?.charts.first)
@@ -407,6 +488,8 @@ final class ScoreHistoryIntegrationTests: XCTestCase {
     @MainActor
     private func assertCommitted(_ app: AppStore) throws {
         let disk = try ScoreStore(databaseURL: databaseURL).readState()
+        XCTAssertEqual(app.records, disk.records)
+        XCTAssertEqual(app.historicalClears, disk.historicalClears)
         XCTAssertEqual(app.scores, disk.scores)
         XCTAssertEqual(app.plans, disk.plans)
         XCTAssertEqual(app.history, disk.history)
