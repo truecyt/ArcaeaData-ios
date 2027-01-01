@@ -376,11 +376,27 @@ final class AppStore: ObservableObject {
         precacheTask.cancel()
     }
 
+    func fetchMissingCovers(
+        _ urls: [String], onProgress: @Sendable (PrecacheProgress) -> Void
+    ) async -> PrecacheResult {
+        await retiringCache?.value
+        let result = await coverCache.precache(urls: urls, onProgress: onProgress)
+        await refreshCoverCacheStats()
+        return result
+    }
+
     func generateBest50Image(now: Date = Date(), friendID: String = "", hideFriendID: Bool = false) async throws -> URL {
+        try await generateBest50Poster(now: now, friendID: friendID, hideFriendID: hideFriendID).fileURL
+    }
+
+    func generateBest50Poster(
+        now: Date = Date(), friendID: String = "", hideFriendID: Bool = false
+    ) async throws -> Best50RenderOutput {
         let icons = GradeIcon.images.compactMapValues(\.cgImage)
-        return try await Best50Renderer.generatePNG(best: localBest, covers: snapshot.covers, coverCache: coverCache,
-                                                    gradeIconProvider: { icons[$0] }, outputDirectory: FilePaths.best50CacheDir,
-                                                    now: now, friendID: friendID, hideFriendID: hideFriendID)
+        return try await Best50Renderer.generatePNGWithReport(
+            best: localBest, covers: snapshot.covers, coverCache: coverCache, gradeIconProvider: { icons[$0] },
+            outputDirectory: FilePaths.best50CacheDir, now: now, friendID: friendID, hideFriendID: hideFriendID
+        )
     }
 
     private func loadScores() {

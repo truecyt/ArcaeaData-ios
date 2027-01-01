@@ -4,12 +4,28 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+public struct Best50RenderOutput: Equatable, Sendable {
+    public let fileURL: URL
+    public let missingCoverURLs: [String]
+}
+
 public enum Best50Renderer {
     public static func generatePNG(
         best: LocalBest, covers: CoverIndex, coverCache: CoverImageCache,
         gradeIconProvider: (String) -> CGImage?, outputDirectory: URL, now: Date,
         friendID: String = "", hideFriendID: Bool = false
     ) async throws -> URL {
+        try await generatePNGWithReport(
+            best: best, covers: covers, coverCache: coverCache, gradeIconProvider: gradeIconProvider,
+            outputDirectory: outputDirectory, now: now, friendID: friendID, hideFriendID: hideFriendID
+        ).fileURL
+    }
+
+    public static func generatePNGWithReport(
+        best: LocalBest, covers: CoverIndex, coverCache: CoverImageCache,
+        gradeIconProvider: (String) -> CGImage?, outputDirectory: URL, now: Date,
+        friendID: String = "", hideFriendID: Bool = false
+    ) async throws -> Best50RenderOutput {
         let files = FileManager.default
         try files.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         guard let context = topLeftBitmap(width: Poster.width, height: Poster.height) else {
@@ -17,6 +33,8 @@ public enum Best50Renderer {
         }
         let poster = Poster(context: context)
         poster.drawHeader(best, friendID: hideFriendID ? nil : formattedFriendID(friendID))
+        var missingCoverURLs: [String] = []
+        var seenMissing = Set<String>()
         func drawCard(_ entry: RankedScore?, rank: Int, bounds: CGRect) async throws {
             try Task.checkCancellation()
             var image: CGImage?
@@ -24,6 +42,9 @@ public enum Best50Renderer {
             if let entry {
                 if let url = covers.url(for: entry.chart.id) {
                     image = await coverCache.cachedCGImage(for: url)
+                    if image == nil, seenMissing.insert(url).inserted {
+                        missingCoverURLs.append(url)
+                    }
                 }
                 gradeIcon = gradeIconProvider(Potential.grade(score: entry.record.value))
             }
@@ -59,7 +80,7 @@ public enum Best50Renderer {
             try? files.removeItem(at: item)
         }
         try (data as Data).write(to: file, options: .atomic)
-        return file
+        return Best50RenderOutput(fileURL: file, missingCoverURLs: missingCoverURLs)
     }
 
     static func formattedFriendID(_ raw: String) -> String? {

@@ -1164,3 +1164,4 @@ jobs:
           name: ArcaeaData-unsigned-ipa
           path: build/ArcaeaData-unsigned.ipa
           if-no-files-found: error
+          retention-days: 1

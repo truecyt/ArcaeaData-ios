@@ -422,7 +422,7 @@ public final class ScoreStore {
     public func decodeBackup(_ data: Data) throws -> ScoreBackup {
         guard data.count <= ScoreBackup.maximumBytes else { throw StoreError.backupTooLarge }
         do {
-            let backup = try JSONDecoder().decode(ScoreBackup.self, from: data)
+            let backup = try JSONDecoder().decode(ScoreBackupImport.self, from: data).backup
             try backup.validate()
             return backup
         } catch let error as StoreError {

@@ -93,6 +93,58 @@ final class Best50RendererTests: XCTestCase {
         XCTAssertEqual(try rgb(poster, 200, 620), Ink.line)  // Rank 11, top edge
     }
 
+    func testReportListsUniqueMissingCoversInRankOrderOnlyForRankedCharts() async throws {
+        let (directory, cache) = try makeFixture()
+        let (best, _) = try populatedBest(count: 51)
+        let covers = try CoverIndex.read(lines: [
+            "51\toutside.webp", "50\tlast.webp", "2\tcached.webp", "1\tshared.webp", "3\tshared.webp"
+        ])
+        let cached = try XCTUnwrap(covers.url(for: 2))
+        try coverFixture().write(to: await cache.diskFileURL(for: cached))
+        let last = try XCTUnwrap(covers.url(for: 50))
+        try Data("corrupt".utf8).write(to: await cache.diskFileURL(for: last))
+
+        let output = try await Best50Renderer.generatePNGWithReport(
+            best: best, covers: covers, coverCache: cache, gradeIconProvider: { _ in nil },
+            outputDirectory: directory, now: now
+        )
+        XCTAssertEqual(output.missingCoverURLs, [try XCTUnwrap(covers.url(for: 1)), last])
+        XCTAssertEqual(try decode(output.fileURL).width, 2200)
+    }
+
+    @MainActor
+    func testTargetedFetchFillsCacheAndRedrawReportsNoMissingCovers() async throws {
+        let (directory, cache) = try makeFixture(protocolClass: ControlledCoverProtocol.self)
+        let (best, covers) = try populatedBest(count: 3)
+        let bytes = try coverFixture()
+        let server = CoverServer(image: bytes)
+        ControlledCoverProtocol.register(server)
+        defer { ControlledCoverProtocol.register(nil) }
+        server.releaseAll()
+        let cached = try XCTUnwrap(covers.url(for: 2))
+        try bytes.write(to: await cache.diskFileURL(for: cached))
+        func render() async throws -> Best50RenderOutput {
+            try await Best50Renderer.generatePNGWithReport(
+                best: best, covers: covers, coverCache: cache, gradeIconProvider: { _ in nil },
+                outputDirectory: directory, now: now
+            )
+        }
+
+        let first = try await render()
+        XCTAssertTrue(server.started.isEmpty)
+        let expected = try [1, 3].map { try XCTUnwrap(covers.url(for: $0)) }
+        XCTAssertEqual(first.missingCoverURLs, expected)
+        let app = AppStore(coverCache: cache)
+        let result = await app.fetchMissingCovers(first.missingCoverURLs) { _ in }
+        XCTAssertEqual(result.downloaded, 2)
+        XCTAssertEqual(app.coverCacheStats.fileCount, 3)
+        let redrawn = try await render()
+        XCTAssertEqual(server.started.sorted(), expected)
+        XCTAssertTrue(redrawn.missingCoverURLs.isEmpty)
+        XCTAssertNotEqual(redrawn.fileURL, first.fileURL)
+        XCTAssertEqual(try rgb(decode(redrawn.fileURL), 80, 368), 0xFF0000)
+    }
+
     func testCachedArtworkIsCroppedAndDrawnUpright() async throws {
         let (directory, cache) = try makeFixture()
         let (best, covers) = try populatedBest()
@@ -156,12 +208,12 @@ final class Best50RendererTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
 
-    private func makeFixture() throws -> (URL, CoverImageCache) {
+    private func makeFixture(protocolClass: URLProtocol.Type = ForbiddenPosterNetwork.self) throws -> (URL, CoverImageCache) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let covers = directory.appendingPathComponent("covers", isDirectory: true)
         try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [ForbiddenPosterNetwork.self]
+        config.protocolClasses = [protocolClass]
         let session = URLSession(configuration: config)
         addTeardownBlock {
             session.invalidateAndCancel()

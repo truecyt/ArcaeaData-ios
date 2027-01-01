@@ -450,6 +450,107 @@ final class ScoreHistoryTests: XCTestCase {
         XCTAssertEqual(try store.allPlans().keys.sorted(), [2])
     }
 
+    func testAndroidV1BackupRestoresPlaysHistoricalClearsAndPlansAndExportsNativeJSON() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        let data = Data("""
+            {
+              "schemaVersion": 1, "exportedAt": 1800000000000,
+              "scores": [
+                {"chartId": 1, "updatedAt": 1700000000001, "hiddenFromB50": true,
+                 "high": {"score": 9980950, "clearType": "L", "pure": 997, "shinyPure": 950, "far": 2, "lost": 1},
+                 "bestClear": {"score": 9970950, "clearType": "F", "pure": 994, "shinyPure": 950, "far": 6, "lost": 0}},
+                {"chartId": 2, "updatedAt": 2, "hiddenFromB50": false,
+                 "high": {"score": 9800000, "clearType": "U"}, "bestClear": {"score": null, "clearType": "P"}},
+                {"chartId": 3, "updatedAt": 3, "hiddenFromB50": false,
+                 "high": null, "bestClear": {"clearType": "C"}},
+                {"chartId": 4, "updatedAt": 4, "hiddenFromB50": false,
+                 "high": {"score": 10000010, "clearType": "P"}, "bestClear": {"clearType": "F"}},
+                {"chartId": 5, "updatedAt": 5, "hiddenFromB50": false,
+                 "high": {"score": 9700000, "clearType": "C"}, "bestClear": {"score": 9600000, "clearType": "L"}}
+              ],
+              "plans": [
+                {"chartId": 1, "updatedAt": 11, "favorite": true, "targetGrade": "EX+"},
+                {"chartId": 2, "updatedAt": 12, "favorite": false, "targetScore": 9900000},
+                {"chartId": 3, "updatedAt": 13, "favorite": false, "targetRating": 11.25},
+                {"chartId": 4, "updatedAt": 14, "favorite": false}
+              ]
+            }
+            """.utf8)
+        let preview = try store.previewBackupRestore(data: data)
+        let backup = preview.backup
+        XCTAssertEqual(backup.schemaVersion, 3)
+        XCTAssertEqual(backup.scores.map(\.chartID), [1, 2, 4, 5])
+        XCTAssertEqual(backup.historicalClears, [2: HistoricalClear(clearType: .pureMemory),
+                                                 3: HistoricalClear(clearType: .clear)])
+        XCTAssertEqual(preview.diff.summary.added, 5)
+        try store.restoreBackup(preview)
+        let state = try store.readState()
+        let high = ScorePlay(score: 9_980_950, updatedAt: 1_700_000_000_001, pure: 997, shinyPure: 950,
+                             far: 2, lost: 1, clearType: .trackLost)
+        let best = ScorePlay(score: 9_970_950, updatedAt: 1_700_000_000_001, pure: 994, shinyPure: 950,
+                             far: 6, lost: 0, clearType: .fullRecall)
+        XCTAssertEqual(state.records[1]?.highScore, high)
+        XCTAssertEqual(state.records[1]?.bestClear, best)
+        XCTAssertEqual(state.records[2]?.highScore.clearType, .unknown)
+        XCTAssertNil(state.records[2]?.alternateClear)
+        XCTAssertNil(state.records[3])
+        XCTAssertEqual(state.records[4]?.bestClear.clearType, .pureMemory)
+        XCTAssertNil(state.records[5]?.alternateClear)
+        XCTAssertEqual(state.historicalClears, backup.historicalClears)
+        XCTAssertEqual(state.plans, [
+            1: ChartPlan(favorite: true, targetGrade: "EX+", updatedAt: 11),
+            2: ChartPlan(targetScore: 9_900_000, updatedAt: 12),
+            3: ChartPlan(targetRating: 11.25, updatedAt: 13)
+        ])
+        XCTAssertEqual(try JSONDecoder().decode(ScoreBackup.self, from: store.encodeBackup()), backup)
+    }
+
+    func testAndroidV1RejectsInvalidRowsBeforeAndAfterConversion() throws {
+        let store = try ScoreStore(databaseURL: temporaryURL())
+        typealias Object = [String: Any]
+        func row(_ high: Object?, _ best: Object?) -> Object {
+            ["chartId": 1, "updatedAt": 1, "hiddenFromB50": false,
+             "high": high as Any? ?? NSNull(), "bestClear": best as Any? ?? NSNull()]
+        }
+        let high: Object = ["score": 9_800_000, "clearType": "L"]
+        let historical = row(nil, ["clearType": "F"])
+        let emptyPlan: Object = ["chartId": 1, "updatedAt": 1, "favorite": false]
+        let invalid: [Object] = [
+            ["schemaVersion": 2],
+            ["format": "other"],
+            ["exportedAt": NSNull()],
+            ["scores": [row(nil, nil)]],
+            ["scores": [row(["clearType": "C"], nil)]],
+            ["scores": [row(["score": -1, "clearType": "C"], nil)]],
+            ["scores": [row(["score": 9_800_000, "clearType": "P"], nil)]],
+            ["scores": [row(["score": 9_800_000, "clearType": "L", "lost": 0], nil)]],
+            ["scores": [row(high, ["clearType": "X"])]],
+            ["scores": [row(high, ["clearType": "F", "score": 9_900_000])]],
+            ["scores": [row(high, ["clearType": "F", "score": 9_700_000, "lost": 1])]],
+            ["scores": [row(nil, ["score": -1, "clearType": "C"])]],
+            ["scores": [row(nil, ["clearType": "U"])]],
+            ["scores": [historical, historical]],
+            ["scores": [row(high, nil), historical]],
+            ["plans": [emptyPlan, emptyPlan]],
+            ["plans": [["chartId": 1, "updatedAt": 1, "favorite": true, "targetGrade": "S"] as Object]],
+            ["plans": [["chartId": 1, "updatedAt": 1, "favorite": false, "targetGrade": "EX", "targetScore": 1] as Object]]
+        ]
+        let base: Object = ["schemaVersion": 1, "exportedAt": 1, "scores": [], "plans": []]
+        for fields in invalid {
+            let object = base.merging(fields) { _, new in new }
+            let data = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertThrowsError(try store.decodeBackup(data), "\(fields)")
+        }
+        var oversized = base
+        oversized["plans"] = (0...ScoreBackup.maximumRecords).map {
+            ["chartId": $0, "updatedAt": 1, "favorite": false] as Object
+        }
+        let data = try JSONSerialization.data(withJSONObject: oversized)
+        XCTAssertLessThan(data.count, ScoreBackup.maximumBytes)
+        XCTAssertThrowsError(try store.decodeBackup(data))
+        XCTAssertTrue(try store.history().isEmpty)
+    }
+
     func testBackupRejectsInvalidFormatFutureVersionDuplicateIDsAndInvalidValues() throws {
         let store = try ScoreStore(databaseURL: temporaryURL())
         let original = try store.encodeBackup()
